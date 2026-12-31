@@ -783,7 +783,14 @@ TEST_CASE ("presets: imports a Sylenth1 preset and loads it")
     const int before = m.getNumPresets();
     CHECK (m.importFile (file, imported).wasOk());
     CHECK (m.getNumPresets() == before);
+    CHECK (m.getPreset (m.getNumPresets() - 1).comment == "Imported from whatever.fxp");
     file.deleteFile();
+
+    // Of a newer version, with values that nobody here knows
+    const auto newer = tempFile ("newer.fxp", fxp (chunkOf ({ patch }, 9999, sy::kNumValues + 3)));
+    CHECK (m.importFile (newer, imported).wasOk() && m.getCurrent().name == "BS Test Tube");
+    CHECK (m.getCurrent().comment.startsWith ("Imported from newer.fxp, made with a newer version"));
+    newer.deleteFile();
 }
 
 TEST_CASE ("presets: what was imported is found again, also with accents that are characters of their own, as Macs write them")

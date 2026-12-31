@@ -108,6 +108,44 @@ TEST_CASE ("sylenth: refuses what it cannot read, and says why")
     CHECK (f.patches.empty());
 }
 
+TEST_CASE ("import: values that a newer version has added at the end are skipped")
+{
+    std::vector<sy::Patch> all { blank ("PD One"), blank ("PD Two"), blank ("PD Three") };
+    for (auto& p : all) // the knobs are where no switch and no list can be
+    {
+        auto turn = [&p] (int from, int to) { for (int i = from; i < to; ++i) p.raw[(size_t) i] = 0.37f; };
+        turn (0, sy::OscA1);
+        turn (sy::PhaserCenter, sy::StepHolds);
+        turn (sy::StepTransposes, sy::ArpOn);
+        for (const int q : { sy::OscDetunes, sy::OscFines, sy::OscPans, sy::OscPhases, sy::OscStereos, sy::OscVolumes })
+            for (int o = 0; o < 4; ++o) p.raw[(size_t) (sy::OscA1 + sy::kNumOscValues * o + q)] = 0.37f;
+    }
+    all[2].raw[sy::MainVolume] = 0.9f;
+
+    sy::File f;
+    CHECK (read (fxb (chunkOf (all), 3), f).empty() && ! f.isNewer);
+    for (const size_t more : { 1, 2, 9, 36, 243, 1000 })
+    {
+        auto bank = chunkOf (all, 9999, sy::kNumValues + more);
+        CHECK (read (fxb (bank, 3), f).empty() && f.isNewer);
+        REQUIRE (f.patches.size() == 3);
+        for (size_t i = 0; i < 3; ++i) CHECK (f.patches[i].name == all[i].name && f.patches[i].raw == all[i].raw);
+
+        CHECK (read (fxp (chunkOf ({ all[1] }, 9999, sy::kNumValues + more)), f).empty() && f.isNewer);
+        REQUIRE (f.patches.size() == 1);
+        CHECK (f.patches[0].name == "PD Two" && f.patches[0].raw == all[1].raw);
+
+        ++bank[12]; // the number of values in the header
+        CHECK (! read (fxb (bank, 3), f).empty());
+    }
+
+    // Something new in the middle moves everything else
+    auto bank = chunkOf (all);
+    bank[12] = (uint8_t) (sy::kNumValues + 1);
+    for (size_t i = all.size(); i-- > 0;) bank.insert (bank.begin() + (std::ptrdiff_t) (20 + i * (4 * sy::kNumValues + 36) + 4 * sy::ArpGate), 4, (uint8_t) 0);
+    CHECK (! read (fxb (bank, 3), f).empty());
+}
+
 TEST_CASE ("import: the lists of a file keep their entries, however long ours become")
 {
     struct List { int raw, entries, param; };
@@ -143,12 +181,13 @@ TEST_CASE ("sylenth: damaged files never crash and never yield values out of ran
     Rng rng;
     std::vector<sy::Patch> all;
     for (int i = 0; i < 6; ++i) all.push_back (blank ("Sound " + std::to_string (i)));
-    const Bytes files[] { fxp (chunkOf ({ all[0] })), fxb (chunkOf (all), 6), fxb (chunkOf (all, 2011, sy::kNumValues - 1, 24), 6), chunkOf (all) };
+    const Bytes files[] { fxp (chunkOf ({ all[0] })), fxb (chunkOf (all), 6), fxb (chunkOf (all, 2011, sy::kNumValues - 1, 24), 6), chunkOf (all),
+                          fxb (chunkOf (all, 9999, sy::kNumValues + 5), 6) };
     const sy::Inflate inflate = [] (const uint8_t* d, size_t n) { return Bytes (d, d + n); };
     bool inRange = true;
     for (int round = 0; round < 4000; ++round)
     {
-        Bytes b = files[round % 4];
+        Bytes b = files[(size_t) round % std::size (files)];
         if (round % 3 != 0) b.resize (rng.nextU32() % (b.size() + 1));
         for (uint32_t k = rng.nextU32() % 12; k > 0 && ! b.empty(); --k)
         {

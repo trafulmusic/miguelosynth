@@ -102,6 +102,7 @@ juce::Result readSylenthFile (const juce::File& file, PresetList& dest, bool& is
         if (category == "User") category = sylenth::guessCategory (title.toStdString());
         p.category = category;
         p.comment = "Imported from " + withWholeLetters (file.getFileName());
+        if (content.isNewer) p.comment << ", made with a newer version: something may be missing";
         sylenth::toParameters (patch, p.values.data());
 
         if (PresetLibrary::usesModWheel (p.values)) p.modWheel = patch.raw[sylenth::ModWheel];

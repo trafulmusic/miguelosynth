@@ -87,7 +87,7 @@ bool hasTag (const uint8_t* p, const char* tag) { return std::memcmp (p, tag, 4)
 
 constexpr const char* kChunkTag = "1lys";
 constexpr size_t kChunkHeader = 20, kNameLength = 36, kOldestValues = kNumValues - 1;
-constexpr size_t kMaxPresets = 4096;
+constexpr size_t kMaxPresets = 4096, kMaxValues = 4096;
 
 float readValue (const uint8_t* p)
 {
@@ -124,7 +124,7 @@ bool looksRight (const uint8_t* record, size_t numValues)
     if (10 * good < 9 * total) return false;
 
     good = 0;
-    if (numValues == kNumValues) expect (EqTwoPole, 1); else good = 1;
+    if (numValues >= kNumValues) expect (EqTwoPole, 1); else good = 1;
     return good == 1;
 }
 
@@ -159,21 +159,26 @@ std::string readChunk (const uint8_t* chunk, size_t size, const std::string& pre
     // have to divide what follows evenly, and both the first and the last one have to look right.
     Layout layout { littleEndian (chunk + 12), kNameLength };
     size_t count = std::clamp<size_t> (littleEndian (chunk + 8), 1, kMaxPresets);
-    const bool isKnown = (layout.numValues == kNumValues || layout.numValues == kOldestValues)
-                      && 4 * layout.numValues <= bodySize && looksRight (body, layout.numValues);
+    bool isKnown = (layout.numValues == kNumValues || layout.numValues == kOldestValues)
+                && 4 * layout.numValues <= bodySize && looksRight (body, layout.numValues);
     if (! isKnown)
     {
-        bool found = false;
+        const Layout header = layout;
         for (const size_t values : { (size_t) kNumValues, kOldestValues })
             for (const size_t name : { kNameLength, (size_t) 32, (size_t) 28, (size_t) 24, (size_t) 0 })
-                if (const Layout l { values, name }; ! found && bodySize >= l.size() && bodySize % l.size() == 0
+                if (const Layout l { values, name }; ! isKnown && bodySize >= l.size() && bodySize % l.size() == 0
                                                      && looksRight (body, values) && looksRight (body + bodySize - l.size(), values))
                 {
                     layout = l;
                     count = std::min (bodySize / l.size(), kMaxPresets);
-                    found = true;
+                    isKnown = true;
                 }
-        if (! found) return "This version of the Sylenth1 format is not known.";
+
+        // A newer version may have added values at the end of each record. What we know has to be where the header says
+        const size_t last = (count - 1) * header.size();
+        if (! isKnown && header.numValues > kNumValues && header.numValues <= kMaxValues && last + 4 * header.numValues <= bodySize)
+            dest.isNewer = isKnown = looksRight (body, header.numValues) && looksRight (body + last, header.numValues);
+        if (! isKnown) return "This version of the Sylenth1 format is not known.";
     }
 
     for (size_t i = 0; i < count; ++i)
@@ -183,7 +188,7 @@ std::string readChunk (const uint8_t* chunk, size_t size, const std::string& pre
         if (! looksRight (body + start, layout.numValues)) continue;
 
         Patch p;
-        for (size_t v = 0; v < layout.numValues; ++v) p.raw[v] = std::clamp (readValue (body + start + 4 * v), 0.0f, 1.0f);
+        for (size_t v = 0; v < std::min (layout.numValues, p.raw.size()); ++v) p.raw[v] = std::clamp (readValue (body + start + 4 * v), 0.0f, 1.0f);
         p.name = latin1ToUtf8 (body + nameStart, std::min (layout.nameLength, bodySize - nameStart));
         if (dest.isBank && layout.nameLength > 0 && p.name.empty()) p.name = "Init";
         if (p.name.empty()) p.name = dest.isBank || presetName.empty() ? "Sound " + std::to_string (i + 1) : presetName;

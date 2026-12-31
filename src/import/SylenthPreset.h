@@ -67,6 +67,7 @@ struct Patch
 struct File
 {
     bool isBank = false;
+    bool isNewer = false;                   // than this code: there were more values than it knows, which it has skipped
     std::vector<Patch> patches;             // a bank without its unused slots
 };
 

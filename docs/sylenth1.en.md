@@ -16,7 +16,8 @@ Miguelo Synth reads the presets (`.fxp`) and the banks (`.fxb`) of LennarDigital
 The category is guessed from the name (`BS` → *Bass*, `LD` → *Lead*, `PL` → *Pluck*…). The empty places of a bank are skipped.
 
 **Where to get the files.** From Sylenth1, in its menu: save the preset or the bank. Banks that you buy or download usually come as
-`.fxb` or `.fxp` already. The formats of versions 2 and 3 can be read.
+`.fxb` or `.fxp` already. The formats of versions 2 and 3 can be read. If a file is of a newer version, with values that are not
+known here, everything else is imported, and the comment of the preset says so.
 
 ## What is translated
 
