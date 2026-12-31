@@ -1,4 +1,29 @@
-The first version of Miguelo Synth, a virtual analogue synthesizer with a banana inside. Created by Traful and given away on <https://traful.store>.
+Miguelo Synth is a virtual analogue synthesizer with a banana inside. Created by Traful and given away on <https://traful.store>.
+
+## New in this version
+
+- **You can see the modulation.** An arc inside a knob shows how far the modulation takes it, and a dot where it is now. Drag the title of an LFO or of an envelope onto a knob to connect the two, or use the right mouse button for every other source.
+- **Pulse width** for the pulse waves of each oscillator, also as a destination of the modulation (PWM).
+- **Favourites**: a star in the preset browser, and a list of all that have one.
+- **Locks** keep a control or a whole module as it is while you try other presets or *Randomise*.
+- **Swing** for the arpeggiator.
+- **Link** makes one amplitude envelope count for both parts.
+- **Ultra quality while exporting**, by itself, with music programs that say that they are exporting.
+- **Automation at its exact time** with VST3 and CLAP, whatever the size of the audio buffer, if the music program sends the times.
+
+Smaller things:
+
+- In an export, automation and moves of the modulation wheel right after a program change no longer go missing, and neither does automation after a MIDI controller has moved the same control.
+- MIDI assignments no longer get lost when another program has `midi-map.json` open, and a damaged one is kept as `midi-map (damaged).json` instead of being overwritten.
+- The import can read files of a newer format that only adds values at the end of each preset: it leaves those out, and the comment of the preset says so.
+
+The [manual](https://github.com/trafulmusic/miguelosynth/blob/v%VERSION%/docs/manual.en.md) explains everything, also [in Spanish](https://github.com/trafulmusic/miguelosynth/blob/v%VERSION%/docs/manual.md).
+
+## Coming from version 1.0
+
+- Install it over the old one. Your presets, your songs, their automation and your MIDI assignments stay, and sound as before.
+- Three things are different on purpose. With VST3 and CLAP, automation no longer comes up to one buffer early. New songs export in *Ultra*; those made with version 1.0 keep their quality until you turn on *Menu → Quality → Ultra when exporting* in each Miguelo Synth of the song. And while the preset browser is open, the arrows `<` and `>` go through what its list shows.
+- Version 1.0 does not know everything that songs and presets of this version can contain. A song that it saves again loses the locks and *Ultra when exporting*, and a sound that is saved there as a preset loses its pulse width, its swing and *Link*, often in the song, too. Update all your computers.
 
 ## Downloads
 
@@ -14,14 +39,6 @@ The packages are not signed:
 
 - **Windows** warns about an unknown publisher: choose *More info*, then *Run anyway*. If Smart App Control is switched on, as it may be on newer PCs with Windows 11, it blocks all unsigned programs and plug-ins and makes no exceptions.
 - **macOS** only opens them after they have been allowed in *System Settings → Privacy & Security*.
-
-## What is in it
-
-- 128 factory sounds, and it opens Sylenth1 presets.
-- Two parts with four oscillators, two filters, an arpeggiator and seven effects.
-- Miguelo, who sings, dances or falls asleep, depending on what he hears.
-
-The [manual](https://github.com/trafulmusic/miguelosynth/blob/v%VERSION%/docs/manual.en.md) explains everything, also [in Spanish](https://github.com/trafulmusic/miguelosynth/blob/v%VERSION%/docs/manual.md).
 
 ## Licence
 

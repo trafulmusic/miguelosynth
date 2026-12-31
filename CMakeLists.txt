@@ -12,7 +12,7 @@ endif()
 # Unless told otherwise. After project() it would be too late: for Visual C++ CMake chooses Debug, which is 40 times slower.
 set (CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
 
-project (MigueloSynth VERSION 1.0.0 LANGUAGES C CXX)
+project (MigueloSynth VERSION 1.1.0 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language (OBJC OBJCXX)
