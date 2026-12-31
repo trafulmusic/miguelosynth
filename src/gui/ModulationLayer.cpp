@@ -54,7 +54,8 @@ void ModulationLayer::advance (const ParamValues& values, const Telemetry& telem
         // Without a note the last one's values stay where they are. The effects go on with them, the voices do not
         const bool isEffect = t.dest >= ModDest::DistAmount && t.dest <= ModDest::ReverbMix;
         const bool isBox = dynamic_cast<ValueBox*> (t.shows) != nullptr;
-        const float now = telemetry.modulation[(size_t) t.dest].load (std::memory_order_relaxed);
+        // Outside for a moment, when an LFO has not heard yet of its new gain. If the note ends just then, it stays there
+        const float now = std::clamp (telemetry.modulation[(size_t) t.dest].load (std::memory_order_relaxed), range.low, range.high);
         t.shows->showModulation ({ shareOfWay (t.dest, range.low, isBox), shareOfWay (t.dest, range.high, isBox), shareOfWay (t.dest, now, isBox), plays || isEffect });
     }
 
