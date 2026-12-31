@@ -298,6 +298,7 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     bankSelector.onChange = [this]
     {
         if (const int i = bankSelector.getSelectedItemIndex(); juce::isPositiveAndBelow (i, (int) banks.size())) selectBank (banks[(size_t) i]);
+        if (std::exchange (bankSelector.isFromMenu, false) && isShowing()) list.grabKeyboardFocus(); // the arrow keys are for its sounds now
     };
     bankSelector.setTitle ("Bank");
 
@@ -398,11 +399,11 @@ void PresetBrowser::applyFilter()
 
     const int current = presets.getCurrentIndex(), row = getCurrentRow();
     const juce::ScopedValueSetter<bool> guard (updatingSelection, true);
-    if (row >= 0) list.selectRow (row, true);
+    // Who gives stars far away from the current preset wants to stay there. Everybody else sees it, with those that follow
+    const bool isAnother = std::exchange (lastCurrent, current) != current && row >= 0, staysThere = ! changed && ! isAnother;
+    if (row >= 0) list.selectRow (row, staysThere);
     else          list.deselectAllRows();
-    // Who gives stars far away from the current preset wants to stay there
-    const bool isAnother = std::exchange (lastCurrent, current) != current && row >= 0;
-    if (changed || isAnother) list.scrollToEnsureRowIsOnscreen (std::max (row, 0)); // a new list would begin somewhere in the middle
+    if (! staysThere) list.scrollToEnsureRowIsOnscreen (std::max (row, 0)); // a new list would begin somewhere in the middle
 
     revertButton.setEnabled (presets.isModified());
     deleteButton.setEnabled (canChange (current) || bank.kind == Bank::Named || (bank.kind == Bank::Favourites && isFavourite (current)));
@@ -487,7 +488,7 @@ bool PresetBrowser::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey) { close(); return true; }
     const int current = context.processor.getPresets().getCurrentIndex();
     if (key == juce::KeyPress::F2Key) { startRenaming (current); return true; }
-    if (key == juce::KeyPress::F3Key) { setFavourite (current, ! isFavourite (current)); return true; }
+    if (key == juce::KeyPress::F3Key) { toggleFavourite(); return true; }
     if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey) return list.keyPressed (key);
     return false;
 }
@@ -530,14 +531,27 @@ void PresetBrowser::pasteAsCurrent()
 //==============================================================================
 bool PresetBrowser::isFavourite (int index) const { return index >= 0 && context.processor.getPresets().getPreset (index).isFavourite; }
 
-void PresetBrowser::setFavourite (int index, bool shouldBe)
+bool PresetBrowser::setFavourite (int index, bool shouldBe)
 {
-    if (index < 0) return;
+    if (index < 0) return false;
     auto& presets = context.processor.getPresets();
     // The row stays: the next one would slip under the mouse, and one can give the star back
     if (bank.kind == Bank::Favourites && isFavourite (index)) leaving.push_back (presets.getPreset (index));
-    if (const auto result = presets.setFavourite (index, shouldBe); result.failed()) report (result, {});
+    const auto result = presets.setFavourite (index, shouldBe);
+    if (result.failed()) report (result, {});
     list.updateContent(); // a screen reader switches the button before it asks
+    return result.wasOk();
+}
+
+/** The one that sounds. Its star may be out of sight, so words say what has become of it. */
+void PresetBrowser::toggleFavourite()
+{
+    const auto& presets = context.processor.getPresets();
+    const int current = presets.getCurrentIndex();
+    if (current < 0) { report (juce::Result::ok(), "Only a saved preset can be a favourite"); return; }
+    const auto name = presets.getPreset (current).name;
+    const bool shouldBe = ! isFavourite (current);
+    if (setFavourite (current, shouldBe)) report (juce::Result::ok(), name + (shouldBe ? " is a favourite now" : " is no longer a favourite"));
 }
 
 /** For a preset that has just come: the favourites do not show it, unless it has taken the place of one. */

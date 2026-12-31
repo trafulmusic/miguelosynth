@@ -67,7 +67,7 @@ void ReadOut::show (const juce::String& n, const juce::String& v, juce::Colour c
 
 void ReadOut::advance (float dt)
 {
-    if (getAlpha() <= 0.0f) return;
+    if (remaining <= 0.0f && getAlpha() <= 0.0f) return;
     remaining -= dt;
     setAlpha (juce::jlimit (0.0f, 1.0f, remaining * 5.0f));
 }

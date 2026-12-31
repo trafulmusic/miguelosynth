@@ -47,6 +47,7 @@ private:
     juce::Path getOutline (const Target&) const;
     juce::Path getCable() const;
     void repaintTargets();
+    void repaintFlash();
 
     GuiContext& context;
     FxPanel& fx;

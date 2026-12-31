@@ -69,8 +69,9 @@ private:
     void confirmBankDeletion (const juce::String& name);
     void pasteAt (int index, bool replace);
     void ask (const juce::String& title, const juce::String& question, const juce::String& yes, std::function<void (PresetManager&)>);
-    void setFavourite (int index, bool);
+    bool setFavourite (int index, bool); // says so if that is not possible
     bool isFavourite (int index) const;
+    void toggleFavourite();
     void leaveFavourites();
     int getCurrentRow() const;      // -1 = the current preset is not in what the list shows
     void startRenaming (int index);
@@ -92,7 +93,14 @@ private:
     Filter shown;                   // what the list was made with
     std::unique_ptr<CategoryList> categories;
     std::unique_ptr<SaveForm> form;
-    juce::ComboBox bankSelector;
+    /** Knows whether a bank came from its menu or from the arrow keys. */
+    struct BankSelector : juce::ComboBox
+    {
+        bool keyPressed (const juce::KeyPress& k) override { isFromMenu = false; return ComboBox::keyPressed (k); }
+        void showPopup() override { isFromMenu = true; ComboBox::showPopup(); }
+        bool isFromMenu = false;
+    };
+    BankSelector bankSelector;
     /** Leaves the up and down keys to the list. */
     struct SearchField : juce::TextEditor
     {

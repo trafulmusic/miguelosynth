@@ -326,7 +326,7 @@ void ParamControl::showLock (bool shouldShow)
 
 juce::Rectangle<float> ParamControl::placeForLock() const
 {
-    return juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) getWidth() - 4.0f, 4.5f });
+    return juce::Rectangle<float> (4.5f, 4.5f).withCentre ({ (float) getWidth() - 2.5f, 2.9f }); // narrow boxes have text up to their edge
 }
 
 void ParamControl::showModulation (const Modulation& m)
@@ -373,7 +373,7 @@ void ParamControl::paintOverChildren (juce::Graphics& g)
     const auto place = placeForLock();
     const auto padlock = place.withSizeKeepingCentre (place.getWidth(), 1.2f * place.getHeight());
     g.setColour (colours::ink);
-    g.fillRoundedRectangle (padlock.expanded (1.5f), 2.0f);
+    g.fillRoundedRectangle (padlock.expanded (1.0f), 2.0f);
     drawPadlock (g, padlock, colours::cream);
 }
 
@@ -578,7 +578,7 @@ void ValueBox::paint (juce::Graphics& g)
     const auto text = isNone ? "-" : getValueText();
     const auto space = area.reduced (hasArrow ? 5.0f : 3.0f, 0.0f);
     float height = juce::jmin (13.0f, area.getHeight() * 0.72f);
-    if (! hasArrow) height *= juce::jmin (1.0f, space.getWidth() / juce::GlyphArrangement::getStringWidth (getFont (FontWeight::SemiBold, height), text));
+    height *= juce::jlimit (hasArrow ? 0.75f : 0.0f, 1.0f, space.getWidth() / juce::GlyphArrangement::getStringWidth (getFont (FontWeight::SemiBold, height), text));
     drawLabel (g, text, space, FontWeight::SemiBold, height, isNone ? colours::creamDim : (hot ? accent : colours::cream),
                hasArrow ? juce::Justification::centredLeft : juce::Justification::centred);
 }

@@ -68,7 +68,7 @@ void ModulationLayer::advance (const ParamValues& values, const Telemetry& telem
     if (flash.remaining > 0.0f)
     {
         flash.remaining -= dt;
-        repaint (getLocalArea (flash.control, flash.control->getLocalBounds()).expanded (4));
+        repaintFlash();
     }
 }
 
@@ -85,6 +85,7 @@ void ModulationLayer::connect (ModSource source, ModDest dest)
     }
     say (describe (offer), 2.5f);
     if (offer.kind == ModOffer::NoPlace) return;
+    if (flash.remaining > 0.0f) repaintFlash(); // it goes out where the last connection was
     for (auto* c : context.controls)
         if (c->getParamIndex() == offer.connection.amountParam) flash = { c, kFlashTime };
 }
@@ -188,6 +189,11 @@ void ModulationLayer::repaintTargets()
 {
     for (const auto& t : targets)
         if (isInView (*t.component)) repaint (getLocalArea (t.component, t.component->getLocalBounds()).expanded (4));
+}
+
+void ModulationLayer::repaintFlash()
+{
+    repaint (getLocalArea (flash.control, flash.control->getLocalBounds()).expanded (4));
 }
 
 void ModulationLayer::paint (juce::Graphics& g)

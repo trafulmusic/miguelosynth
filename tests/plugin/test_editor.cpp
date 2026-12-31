@@ -592,6 +592,37 @@ TEST_CASE ("editor: a knob is drawn again only when its modulation has moved")
     CHECK (moving > 40);
 }
 
+TEST_CASE ("editor: the light of a new connection goes out when there is another one")
+{
+    struct Recorder : juce::CachedComponentImage
+    {
+        explicit Recorder (juce::RectangleList<int>& a) : areas (a) {}
+        void paint (juce::Graphics&) override {}
+        bool invalidateAll() override { return true; }
+        bool invalidate (const juce::Rectangle<int>& area) override { areas.add (area); return true; }
+        void releaseResources() override {}
+        juce::RectangleList<int>& areas;
+    };
+    MigueloProcessor synth;
+    const Window editor (synth);
+    juce::RectangleList<int> repainted;
+    ModulationLayer* layer = nullptr;
+    forEach<ModulationLayer> (*editor, [&] (ModulationLayer& l) { layer = &l; });
+    layer->setCachedComponentImage (new Recorder (repainted));
+    const auto connect = [&] (int param, const char* menu, const char* source) { return choose (subMenu (control (*editor, param).makeMenu(), menu), source); };
+    const auto isRepainted = [&] (int amountParam) { auto& c = control (*editor, amountParam); return repainted.containsPoint (layer->getLocalPoint (&c, c.getLocalBounds().getCentre())); };
+
+    CHECK (connect (oscParam (0, OscVolume), "Modulate Volume A (A1 and A2) with", "LFO 1"));
+    editor->advance (0.1f);
+    CHECK (isRepainted (lfoParam (0, LfoAmount1)));
+    repainted.clear();
+    CHECK (connect (oscParam (0, OscPan), "Modulate Pan A (A1 and A2) with", "LFO 2"));
+    CHECK (isRepainted (lfoParam (0, LfoAmount1)));
+    repainted.clear();
+    editor->advance (0.1f);
+    CHECK (isRepainted (lfoParam (1, LfoAmount1)) && ! isRepainted (lfoParam (0, LfoAmount1)));
+}
+
 TEST_CASE ("editor: the menu of a control connects what the mouse can, and changes and removes it")
 {
     MigueloProcessor synth;
@@ -902,7 +933,7 @@ TEST_CASE ("editor: a new filter shows the first match, or the current preset")
 
     const auto type = [&] (const juce::String& text) { search->setText (text, false); search->onTextChange(); };
     const auto shows = [&] (int row) { return list->getViewport()->getViewArea().contains (list->getRowPosition (row, false).withX (0).withWidth (1)); };
-    CHECK (list->getSelectedRow() == 100 && shows (100) && ! shows (0));
+    CHECK (list->getSelectedRow() == 100 && shows (100) && shows (104) && ! shows (0)); // and what follows
 
     const auto& current = synth.getPresets().getCurrent();
     const juce::String other = current.category == "Bass" ? "Lead" : "Bass";
@@ -1134,6 +1165,9 @@ TEST_CASE ("editor: a star far away from the current preset does not move the li
     presets.load (4);
     browser.update();
     CHECK (browser.getTopRow() <= 4);
+    presets.load (60);
+    browser.update();
+    CHECK (browser.getTopRow() == 60); // with those that follow
 
     // Opening the browser again does not move it either, unless another preset is there by now
     browser.list->scrollToEnsureRowIsOnscreen (95);
@@ -1254,6 +1288,26 @@ TEST_CASE ("editor: a star that cannot be saved is not shown, and the window say
     browser.update();
     CHECK (! browser.star (2).getToggleState() && ! browser.presets.getPreset (2).isFavourite);
     CHECK (showsMessage (browser.editor));
+}
+
+TEST_CASE ("editor: F3 says what it does, for the star may be out of sight")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    synth.getPresets().load (3);
+    const Window window (synth);
+    const Browser browser (window);
+    browser.type ("nothing is called like this");
+    const auto isFavourite = [&] { return browser.presets.getPreset (3).isFavourite; };
+    for (const bool shouldBe : { true, false })
+    {
+        CHECK (browser.press (juce::KeyPress::F3Key));
+        CHECK (isFavourite() == shouldBe && showsMessage (browser.editor));
+        for (int i = 0; i < 200; ++i) browser.editor.advance (0.1f);
+        CHECK (! showsMessage (browser.editor));
+    }
+    browser.presets.initPatch(); // nowhere in the list
+    CHECK (browser.press (juce::KeyPress::F3Key) && showsMessage (browser.editor));
 }
 
 #if JUCE_LINUX // elsewhere the mouse belongs to the user, and nobody passes the messages on by hand
@@ -1501,6 +1555,18 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
     screen.click (deleteButton, { 20.0f, 10.0f });
     CHECK (items() == "Remove from favourites, Delete this preset...");
     CHECK (presets.getNumPresets() == mine + 1 && presets.getPreset (mine).isFavourite);
+
+    // Who chooses a bank from its menu wants to go through its sounds with the arrow keys
+    CHECK (presets.setFavourite (5, true).wasOk());
+    presets.load (5);
+    browser.show ("Factory");
+    screen.click (*browser.banks, { 20.0f, 10.0f });
+    CHECK (items ("Favourites") == "All banks, Favourites, Factory, My presets");
+    REQUIRE (screen.comesTrue ([&] { return browser.banks->getText() == "Favourites" && browser.getNumRows() == 2; }));
+    CHECK (screen.comesTrue ([&] { return browser.list->hasKeyboardFocus (true); }));
+    window->getPeer()->handleKeyPress (juce::KeyPress::downKey, 0);
+    screen.rest();
+    CHECK (presets.getCurrentIndex() == mine && browser.banks->getText() == "Favourites");
 }
 #endif
 
