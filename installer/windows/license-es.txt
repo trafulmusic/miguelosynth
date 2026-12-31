@@ -1,0 +1,9 @@
+La letra pequeña, ya pelada
+
+Copyright (c) 2026 Traful.
+
+Miguelo Synth es software libre. Se puede usar en cualquier música, también para vender, y esa música es de quien la hace. Se entrega sin ninguna garantía.
+
+También se puede copiar, modificar y repartir según la Licencia Pública General Affero de GNU, versión 3, siempre que se conserve el crédito a Traful y se entregue también el código fuente. Las condiciones completas están en "COPYRIGHT.txt" y "LICENCE.txt", en la carpeta Archivos de programa\Miguelo Synth, y el código, en github.com/trafulmusic/miguelosynth.
+
+JUCE, el SDK de VST3 y los demás componentes que contiene se usan bajo sus propias licencias. Los textos completos están en "Third-party licences.txt", en la carpeta Archivos de programa\Miguelo Synth.

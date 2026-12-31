@@ -1,0 +1,295 @@
+name: Build
+
+# Linux is built on every push. macOS and Windows take longer, so they are built only for main, manual runs and commits
+# with "[build all]" in their message, once Linux has passed. release.yml publishes the packages of main.
+# Steps with an anchor (&name) are the same on the three systems, and the other jobs repeat them with *name.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BUILD_ALL: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    || contains(github.event.head_commit.message, '[build all]') }}
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_COMPILERCHECK: content # each new runner image gives the same compiler another date
+  CCACHE_MAXSIZE: 200M
+
+jobs:
+  linux:
+    name: Linux
+    # A pull request from a branch of this repository has already been built by the push
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04 # its old glibc is what lets the plugins run on other distributions
+    timeout-minutes: 45
+    outputs:
+      build-all: ${{ env.BUILD_ALL }}
+      uploaded: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      # First, because the container has not even git. JUCE's "docs/Linux Dependencies.md" lists more, for features that we do
+      # not use. github.workspace is the name of the folder outside of the container, so the compiler cache needs another one.
+      - name: Install the dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes \
+               build-essential ca-certificates ccache cmake git ninja-build pkg-config xauth xvfb zip zstd \
+               libasound2-dev libfontconfig1-dev libfreetype-dev libjack-jackd2-dev libx11-dev libxcomposite-dev libxcursor-dev \
+               libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+
+      - &checkout
+        name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - &restore-sources
+        name: Restore JUCE and clap-juce-extensions
+        id: sources
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/_deps/*-src/*
+            !build/_deps/*-src/.git
+          key: sources-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
+
+      - &restore-compiler-cache
+        name: Restore the compiler cache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'assets/**', 'cmake/**', 'presets/**', 'src/**', 'tests/**', 'tools/**') }}
+          restore-keys: ccache-${{ runner.os }}-
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja -DMIGUELO_BUILD_TOOLS=ON \
+                -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit }}
+
+      - &save-sources
+        name: Save JUCE and clap-juce-extensions
+        if: steps.sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/_deps/*-src/*
+            !build/_deps/*-src/.git
+          key: ${{ steps.sources.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          cmake --build build
+          ccache --show-stats
+
+      # Also after a failed build: the next attempt will be faster
+      - &save-compiler-cache
+        name: Save the compiler cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Test
+        run: xvfb-run --auto-servernum ctest --test-dir build --output-on-failure --no-tests=error --timeout 300
+
+      - name: Package
+        run: installer/linux/package.sh build
+
+      - &upload
+        name: Upload the packages
+        id: upload
+        # Only main has to stop when this fails: its packages get published
+        continue-on-error: ${{ github.ref != 'refs/heads/main' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: MigueloSynth-${{ runner.os }}
+          path: build/dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 3 }}
+
+  # On a newer system than the one that built it, like most people's
+  linux-package:
+    name: Linux package
+    needs: linux
+    if: needs.linux.outputs.uploaded == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+
+      - name: Install what any desktop has
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb libasound2t64 libfontconfig1 libfreetype6 libx11-6 libxcomposite1 libxcursor1 \
+               libxext6 libxi6 libxinerama1 libxrandr2 libxrender1
+
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: MigueloSynth-Linux
+          path: dist
+
+      - name: Unpack
+        run: mkdir package && tar --extract --file dist/*.tar.gz --strip-components=1 --directory package
+
+      - name: Validate the VST3 and LV2 plugins
+        run: cmake/pluginval.sh "package/VST3/Miguelo Synth.vst3" "package/LV2/Miguelo Synth.lv2"
+
+      - name: Validate the CLAP plugin
+        run: |
+          cmake/fetch-tool.sh \
+              https://github.com/free-audio/clap-validator/releases/download/0.3.2/clap-validator-0.3.2-ubuntu-18.04.tar.gz \
+              1476ed68f5657e76050e0c4f19790c02d819ecc62c35fd465059d21f05169cb1 "$RUNNER_TEMP"
+          "$RUNNER_TEMP/clap-validator" validate "package/CLAP/Miguelo Synth.clap"
+
+      - name: Install and uninstall the package
+        run: installer/linux/test-package.sh dist/*.tar.gz
+
+  macos:
+    name: macOS
+    needs: [linux, linux-package]
+    if: &if-linux-passed ${{ !cancelled() && needs.linux.result == 'success' && needs.linux-package.result != 'failure'
+      && needs.linux.outputs.build-all == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # CMakeLists.txt does this only for C and C++, but JUCE's Objective-C++ files are among the slowest to compile
+      CMAKE_OBJC_COMPILER_LAUNCHER: ccache
+      CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - *checkout
+
+      - name: Install ccache
+        run: |
+          cmake/fetch-tool.sh \
+              https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz \
+              de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72 "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
+
+      - *restore-sources
+      - *restore-compiler-cache
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit }}
+
+      - *save-sources
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          cmake --build build
+          ccache --show-stats
+
+      - *save-compiler-cache
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 300
+
+      - name: Validate the Audio Unit with Apple's auval
+        timeout-minutes: 5
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/MigueloSynth_artefacts/Release/AU/Miguelo Synth.component" ~/Library/Audio/Plug-Ins/Components
+          killall -9 AudioComponentRegistrar || true
+          # The system needs a moment to notice the new component
+          until [[ $(auval -s aumu) == *"Mgsy Migu"* ]]; do sleep 1; done
+          auval -v aumu Mgsy Migu
+
+      - name: Validate the VST3 plugin and the Audio Unit
+        run: |
+          cmake/pluginval.sh "build/MigueloSynth_artefacts/Release/VST3/Miguelo Synth.vst3" \
+                             "$HOME/Library/Audio/Plug-Ins/Components/Miguelo Synth.component"
+
+      # These secrets are optional. Without them the package works too, but macOS warns about an unknown developer.
+      - name: Package
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_APP_IDENTITY: ${{ secrets.MACOS_APP_IDENTITY }}
+          MACOS_INSTALLER_IDENTITY: ${{ secrets.MACOS_INSTALLER_IDENTITY }}
+          # Waiting for Apple's notary costs minutes, so only what may leave this repository goes there
+          NOTARY_APPLE_ID: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+            && secrets.NOTARY_APPLE_ID || '' }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: installer/macos/package.sh build
+
+      - name: Install the package
+        run: installer/macos/test-package.sh build/dist/*.pkg
+
+      - *upload
+
+  windows:
+    name: Windows
+    needs: [linux, linux-package]
+    if: *if-linux-passed
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      # The runner also has GCC, and CMake would take that first
+      CC: cl
+      CXX: cl
+    steps:
+      - *checkout
+
+      - name: Install ccache
+        run: |
+          cmake/fetch-tool.sh \
+              https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip \
+              e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP\\ccache-4.14.4-windows-x86_64" >> "$GITHUB_PATH"
+
+      - *restore-sources
+      - *restore-compiler-cache
+
+      # One step, because the compiler's environment does not last longer than the shell that calls vcvars64.bat
+      - name: Configure and build
+        shell: cmd
+        run: |
+          set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
+          for /f "delims=" %%i in ('vswhere -latest -products * -property installationPath') do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -B build -G Ninja -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit }} || exit /b 1
+          ccache --zero-stats
+          cmake --build build || exit /b 1
+          ccache --show-stats
+
+      - *save-sources
+      - *save-compiler-cache
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 300
+
+      - name: Validate the VST3 plugin
+        run: cmake/pluginval.sh "build/MigueloSynth_artefacts/Release/VST3/Miguelo Synth.vst3"
+
+      # The secret is optional. Without it the package works too, but Windows warns about an unknown publisher. The signing
+      # tool that it names has to be installed in a step before this one.
+      - name: Package
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+        run: installer\windows\package.ps1 build
+
+      - name: Install and uninstall the package
+        shell: pwsh
+        run: installer\windows\test-package.ps1 (Get-Item build\dist\*.exe)
+
+      - *upload

@@ -1,0 +1,68 @@
+name: Release
+
+# Publishes the packages that the build of main has made. To start it: Actions > Release > Run workflow.
+# The version in CMakeLists.txt gives the tag, and .github/release-notes.md the text.
+on:
+  workflow_dispatch:
+
+concurrency: release
+
+permissions:
+  actions: read
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Find the build of this commit
+        id: build
+        run: |
+          if [[ $(gh api "repos/$GH_REPO/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then
+              echo "::error::main has a newer commit. Start again with Run workflow, not with Re-run jobs"
+              exit 1
+          fi
+          run=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+                    --jq '[.workflow_runs[] | select(.event != "pull_request")][0].id // empty')
+          if [[ -z $run ]]; then
+              echo "::error::No build of this commit has passed yet"
+              exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Download its packages
+        uses: actions/download-artifact@v8
+        with:
+          path: packages
+          pattern: MigueloSynth-*
+          merge-multiple: true
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: Publish
+        run: |
+          version=$(sed -n 's/^project (MigueloSynth VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)
+          for package in Linux.tar.gz Linux.zip macOS.pkg macOS.zip Windows.exe Windows.zip; do
+              if [[ ! -s packages/MigueloSynth-$version-$package ]]; then
+                  echo "::error::MigueloSynth-$version-$package is missing"
+                  exit 1
+              fi
+          done
+          sed "s/%VERSION%/$version/g" .github/release-notes.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Miguelo Synth $version" \
+              --notes-file "$RUNNER_TEMP/notes.md" packages/MigueloSynth-"$version"-*

@@ -1,0 +1,466 @@
+// Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
+
+#include "Controls.h"
+
+namespace miguelo
+{
+namespace
+{
+constexpr float kArcStart = -juce::MathConstants<float>::pi * 0.75f;
+constexpr float kArcEnd = juce::MathConstants<float>::pi * 0.75f;
+constexpr float kFineFactor = 0.1f;
+
+/** Lets screen readers read and change a parameter. */
+class ParamValueInterface : public juce::AccessibilityValueInterface
+{
+public:
+    ParamValueInterface (const ParamControl& c, std::function<void (float)> setter) : control (c), set (std::move (setter)) {}
+
+    bool isReadOnly() const override { return false; }
+    double getCurrentValue() const override { return control.getValue(); }
+    juce::String getCurrentValueAsString() const override { return control.getValueText(); }
+    void setValue (double v) override { set ((float) v); }
+    void setValueAsString (const juce::String& s) override { set (textToValue (control.getInfo(), s.toStdString())); }
+    AccessibleValueRange getRange() const override
+    {
+        const auto& p = control.getInfo();
+        const double step = p.type == ParamType::Float ? 0.01 * (p.max - p.min) : 1.0;
+        return { { p.min, p.max }, step };
+    }
+
+private:
+    const ParamControl& control;
+    std::function<void (float)> set;
+};
+} // namespace
+
+//==============================================================================
+ParamControl::ParamControl (GuiContext& c, int paramIndex, juce::Colour accentColour)
+    : context (c), index (paramIndex), accent (accentColour), caption (paramInfo (paramIndex).label),
+      attachment (c.processor.getParam (paramIndex), [this] (float v) { value = v; valueChanged(); }, &c.processor.getUndoManager())
+{
+    setTitle (juce::String (getInfo().name));
+    setRepaintsOnMouseActivity (true);
+    attachment.sendInitialUpdate();
+}
+
+void ParamControl::beginEdit()
+{
+    dragging = true;
+    dragPosition = getPosition();
+    attachment.beginGesture();
+}
+
+void ParamControl::endEdit()
+{
+    dragging = false;
+    attachment.endGesture();
+    repaint();
+}
+
+void ParamControl::setPosition (float normalised)
+{
+    attachment.setValueAsPartOfGesture (normalisedToValue (getInfo(), normalised));
+}
+
+void ParamControl::setValueAsGesture (float realValue)
+{
+    attachment.setValueAsCompleteGesture (sanitiseValue (getInfo(), realValue));
+    if (context.onTouch) context.onTouch (*this, false);
+}
+
+void ParamControl::step (int direction)
+{
+    setValueAsGesture (value + (float) direction);
+}
+
+//==============================================================================
+void ParamControl::mouseEnter (const juce::MouseEvent&)
+{
+    if (context.onHover) context.onHover (*this);
+}
+
+void ParamControl::mouseExit (const juce::MouseEvent&) {}
+
+void ParamControl::mouseDown (const juce::MouseEvent& e)
+{
+    auto& midi = context.processor.getMidiMap();
+    if (midi.isLearning()) midi.controlTouched (index);
+
+    if (e.mods.isPopupMenu()) { showMenu(); return; }
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown()) { setValueAsGesture (getInfo().def); return; }
+
+    lastDrag = e.position;
+    lastAngle = getLocalBounds().toFloat().getCentre().getAngleToPoint (e.position);
+    beginEdit();
+    if (context.onTouch) context.onTouch (*this, true);
+}
+
+void ParamControl::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! dragging) return;
+
+    float delta = 0.0f;
+    if (e.mods.isAltDown())
+    {
+        const float angle = getLocalBounds().toFloat().getCentre().getAngleToPoint (e.position);
+        const float turn = std::remainder (angle - lastAngle, juce::MathConstants<float>::twoPi);
+        delta = turn / (kArcEnd - kArcStart);
+        lastAngle = angle;
+    }
+    else
+        delta = ((lastDrag.y - e.position.y) + 0.35f * (e.position.x - lastDrag.x)) / pixelsForFullRange;
+
+    lastDrag = e.position;
+    dragPosition = juce::jlimit (0.0f, 1.0f, dragPosition + delta * (e.mods.isShiftDown() ? kFineFactor : 1.0f));
+    setPosition (dragPosition);
+    if (context.onTouch) context.onTouch (*this, true);
+}
+
+void ParamControl::mouseUp (const juce::MouseEvent& e)
+{
+    if (! dragging) return;
+    endEdit();
+    if (! e.source.hasMovedSignificantlySincePressed()) clicked (e); // mouseWasDragged...() also says yes after 0.3 s
+    if (context.onTouch) context.onTouch (*this, false);
+}
+
+void ParamControl::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    // The first of the two clicks has already opened a list or thrown a switch
+    if (! e.mods.isPopupMenu() && (getInfo().type == ParamType::Float || getInfo().type == ParamType::Int)) setValueAsGesture (getInfo().def);
+}
+
+void ParamControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    // macOS turns Shift + wheel into a sideways move: up arrives as left
+    const float sideways = e.mods.isShiftDown() && ! wheel.isSmooth ? wheel.deltaX : -wheel.deltaX;
+    float amount = (std::abs (wheel.deltaY) > std::abs (wheel.deltaX) ? wheel.deltaY : sideways) * (wheel.isReversed ? -1.0f : 1.0f);
+    // macOS lets a swipe run out, but a control stands still once the fingers have left the trackpad
+    if (dragging || wheel.isInertial || std::abs (amount) < 1.0e-6f) return;
+   #if JUCE_MAC
+    if (! wheel.isSmooth) amount = std::copysign (juce::jmax (0.2f, std::abs (amount)), amount); // a slow notch is less than a fifth of that on other systems
+   #endif
+
+    // All the events of one swipe are one step to undo
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - std::exchange (lastWheelTime, now) > 500) { context.processor.getUndoManager().beginNewTransaction(); wheelTravel = 0.0f; }
+    auto set = [this] (float v)
+    {
+        // At the end of the range there is nothing to tell the host
+        if (const float target = sanitiseValue (getInfo(), v); ! juce::approximatelyEqual (target, value)) context.processor.setValue (index, target);
+        if (context.onTouch) context.onTouch (*this, false);
+    };
+
+    if (getInfo().type == ParamType::Float)
+        set (normalisedToValue (getInfo(), getPosition() + amount * (e.mods.isShiftDown() ? 0.02f : 0.15f)));
+    else
+    {
+        // A wheel sends one event per notch, a trackpad dozens of tiny ones
+       #if JUCE_MAC
+        const bool isNotch = ! wheel.isSmooth;
+       #else
+        const bool isNotch = std::abs (amount) > 0.15f;
+       #endif
+        wheelTravel = isNotch ? amount : wheelTravel + amount;
+        if (isNotch || std::abs (wheelTravel) > 0.1f) set (value + (std::exchange (wheelTravel, 0.0f) > 0.0f ? 1.0f : -1.0f));
+    }
+}
+
+//==============================================================================
+void ParamControl::showMenu()
+{
+    auto& midi = context.processor.getMidiMap();
+    const int cc = midi.getCcFor (index);
+    juce::Component::SafePointer<ParamControl> safe (this);
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader (juce::String (getInfo().name) + "   " + getValueText());
+    if (getInfo().type == ParamType::Float || getInfo().type == ParamType::Int)
+        menu.addItem ("Type a value...", [safe] { if (safe) safe->typeValue(); });
+    menu.addItem ("Reset to default", [safe] { if (safe) safe->setValueAsGesture (safe->getInfo().def); });
+    menu.addSeparator();
+    menu.addItem ("MIDI Learn", [safe]
+    {
+        if (safe == nullptr) return;
+        auto& map = safe->context.processor.getMidiMap();
+        map.startLearning();
+        map.controlTouched (safe->index);
+        if (safe->context.onMessage) safe->context.onMessage ("Move a knob on your controller");
+    });
+    menu.addItem (cc >= 0 ? "Forget MIDI CC " + juce::String (cc) : juce::String ("No MIDI CC assigned"), cc >= 0, false,
+                  [safe] { if (safe) safe->context.processor.getMidiMap().clear (safe->index); });
+
+    if (auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
+        if (auto* host = editor->getHostContext())
+            if (const auto hostMenu = host->getContextMenuForParameter (&context.processor.getParam (index)))
+            {
+                const auto items = hostMenu->getEquivalentPopupMenu();
+                if (items.getNumItems() > 0)
+                {
+                    menu.addSeparator();
+                    menu.addSubMenu ("Host", items);
+                }
+            }
+
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent));
+}
+
+void ParamControl::typeValue()
+{
+    auto* top = context.menuParent; // so that the field is as big as everything else
+    if (top == nullptr) return;
+
+    valueEditor = std::make_unique<juce::TextEditor>();
+    valueEditor->setFont (getFont (FontWeight::SemiBold, 15.0f));
+    valueEditor->setJustification (juce::Justification::centred);
+    valueEditor->setText (getValueText(), false);
+    valueEditor->setTitle (getTitle());
+    top->addAndMakeVisible (*valueEditor);
+    valueEditor->setBounds (top->getLocalArea (this, getLocalBounds()).withSizeKeepingCentre (92, 26).constrainedWithin (top->getLocalBounds()));
+    valueEditor->grabKeyboardFocus();
+    valueEditor->selectAll();
+
+    // The editor cannot delete itself inside its own callback
+    auto close = [safe = juce::Component::SafePointer<ParamControl> (this)] (bool apply)
+    {
+        juce::MessageManager::callAsync ([safe, apply]
+        {
+            if (safe == nullptr || safe->valueEditor == nullptr) return;
+            if (apply) safe->setValueAsGesture (textToValue (safe->getInfo(), safe->valueEditor->getText().toStdString()));
+            safe->valueEditor.reset();
+        });
+    };
+    valueEditor->onReturnKey = [close] { close (true); };
+    valueEditor->onEscapeKey = [close] { close (false); };
+    valueEditor->onFocusLost = [close] { close (false); };
+}
+
+std::unique_ptr<juce::AccessibilityHandler> ParamControl::createAccessibilityHandler()
+{
+    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::slider, juce::AccessibilityActions(),
+                                                         juce::AccessibilityHandler::Interfaces { std::make_unique<ParamValueInterface> (*this, [this] (float v) { setValueAsGesture (v); }) });
+}
+
+//==============================================================================
+void Knob::paint (juce::Graphics& g)
+{
+    const bool hot = isBeingEdited() || isMouseOver();
+    auto area = getLocalBounds().toFloat();
+    const auto captionArea = area.removeFromBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
+    const float size = juce::jmin (area.getWidth(), area.getHeight());
+    const auto centre = area.getCentre();
+
+    const float stroke = juce::jmax (2.2f, size * 0.065f);
+    const float ring = size * 0.5f - stroke * 0.5f - 0.5f;
+    const float pos = getPosition();
+    const float angle = kArcStart + pos * (kArcEnd - kArcStart);
+    const auto style = juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+
+    juce::Path track;
+    track.addCentredArc (centre.x, centre.y, ring, ring, 0.0f, kArcStart, kArcEnd, true);
+    g.setColour (colours::inkLight);
+    g.strokePath (track, style);
+
+    const float origin = getInfo().min < 0.0f ? kArcStart + valueToNormalised (getInfo(), 0.0f) * (kArcEnd - kArcStart) : kArcStart;
+    if (std::abs (angle - origin) > 0.02f)
+    {
+        juce::Path arc;
+        arc.addCentredArc (centre.x, centre.y, ring, ring, 0.0f, juce::jmin (origin, angle), juce::jmax (origin, angle), true);
+        g.setColour (hot ? accent.brighter (0.25f) : accent);
+        g.strokePath (arc, style);
+    }
+
+    drawBananaSlice (g, centre, ring - stroke * 1.35f, angle, hot ? 1.06f : 1.0f);
+
+    if (caption.isNotEmpty())
+        drawLabel (g, hot ? getValueText() : caption, captionArea.expanded (6.0f, 0.0f), hot ? FontWeight::SemiBold : FontWeight::Medium,
+                   juce::jlimit (10.0f, 12.5f, 8.0f + size * 0.09f), hot ? accent : colours::cream);
+}
+
+//==============================================================================
+Fader::Fader (GuiContext& c, int paramIndex, juce::Colour accentColour) : ParamControl (c, paramIndex, accentColour)
+{
+    pixelsForFullRange = 90.0f;
+}
+
+void Fader::paint (juce::Graphics& g)
+{
+    const bool hot = isBeingEdited() || isMouseOver();
+    auto area = getLocalBounds().toFloat();
+    if (caption.isNotEmpty())
+        drawLabel (g, caption, area.removeFromBottom (14.0f), FontWeight::SemiBold, 11.5f, hot ? accent : colours::cream);
+
+    area = area.reduced (0.0f, 5.0f);
+    const auto track = area.withSizeKeepingCentre (5.0f, area.getHeight());
+    g.setColour (colours::inkDark);
+    g.fillRoundedRectangle (track, 2.5f);
+
+    const float y = area.getBottom() - getPosition() * area.getHeight();
+    g.setColour (hot ? accent.brighter (0.25f) : accent);
+    g.fillRoundedRectangle (track.withTop (y), 2.5f);
+
+    const auto thumb = juce::Rectangle<float> (juce::jmin (16.0f, area.getWidth()), 9.0f).withCentre ({ area.getCentreX(), y });
+    g.setColour (juce::Colours::black.withAlpha (0.4f));
+    g.fillRoundedRectangle (thumb.translated (0.0f, 1.2f), 4.5f);
+    g.setGradientFill ({ colours::cream, 0.0f, thumb.getY(), juce::Colour (0xffffe08a), 0.0f, thumb.getBottom(), false });
+    g.fillRoundedRectangle (thumb, 4.5f);
+    g.setColour (colours::ink);
+    g.fillRect (thumb.withSizeKeepingCentre (thumb.getWidth() * 0.5f, 1.4f));
+}
+
+//==============================================================================
+ValueBox::ValueBox (GuiContext& c, int paramIndex, juce::Colour accentColour) : ParamControl (c, paramIndex, accentColour)
+{
+    // About seven points of travel per step, but never an endless drag
+    const auto& p = getInfo();
+    if (p.type != ParamType::Float) pixelsForFullRange = juce::jlimit (60.0f, 260.0f, 7.0f * (p.max - p.min));
+}
+
+void ValueBox::paint (juce::Graphics& g)
+{
+    const bool hot = isBeingEdited() || isMouseOver();
+    auto area = getLocalBounds().toFloat();
+    if (caption.isNotEmpty() && captionSize > 0)
+        drawLabel (g, caption, captionOnLeft ? area.removeFromLeft ((float) captionSize) : area.removeFromTop ((float) captionSize),
+                   FontWeight::Medium, 11.0f, colours::creamDim, captionOnLeft ? juce::Justification::centredLeft : juce::Justification::centred);
+
+    drawWell (g, area, juce::jmin (7.0f, area.getHeight() * 0.4f));
+    if (hot)
+    {
+        g.setColour (accent.withAlpha (0.7f));
+        g.drawRoundedRectangle (area.reduced (0.75f), juce::jmin (7.0f, area.getHeight() * 0.4f), 1.2f);
+    }
+
+    const bool isChoice = getInfo().type == ParamType::Choice;
+    const bool hasArrow = isChoice && area.getWidth() > 48.0f; // a narrow box needs all of its room for the text
+    if (hasArrow)
+    {
+        const auto arrow = area.removeFromRight (juce::jmin (14.0f, area.getHeight()));
+        juce::Path p;
+        p.addTriangle (-3.2f, -1.8f, 3.2f, -1.8f, 0.0f, 2.4f);
+        g.setColour (hot ? accent : colours::creamDim);
+        g.fillPath (p, juce::AffineTransform::translation (arrow.getCentreX() - 2.0f, arrow.getCentreY()));
+    }
+    const bool isNone = isChoice && getValue() < 0.5f && getInfo().choices.front() == "None";
+    const auto text = isNone ? "-" : getValueText();
+    const auto space = area.reduced (hasArrow ? 5.0f : 3.0f, 0.0f);
+    float height = juce::jmin (13.0f, area.getHeight() * 0.72f);
+    if (! hasArrow) height *= juce::jmin (1.0f, space.getWidth() / juce::GlyphArrangement::getStringWidth (getFont (FontWeight::SemiBold, height), text));
+    drawLabel (g, text, space, FontWeight::SemiBold, height, isNone ? colours::creamDim : (hot ? accent : colours::cream),
+               hasArrow ? juce::Justification::centredLeft : juce::Justification::centred);
+}
+
+void ValueBox::clicked (const juce::MouseEvent&)
+{
+    if (getInfo().type != ParamType::Choice) return;
+
+    juce::PopupMenu menu;
+    const auto& choices = getInfo().choices;
+    juce::Component::SafePointer<ValueBox> safe (this);
+    for (size_t i = 0; i < choices.size(); ++i)
+    {
+        juce::PopupMenu::Item item { juce::String (choices[i]) }; // with round brackets this would declare a function
+        item.setTicked ((int) getValue() == (int) i);
+        item.setAction ([safe, i] { if (safe) safe->setValueAsGesture ((float) i); });
+        item.shouldBreakAfter = choices.size() > 20 && i > 0 && i % 12 == 0 && i + 1 < choices.size(); // keeps the A / B / AB triplets together
+        menu.addItem (std::move (item));
+    }
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent));
+}
+
+//==============================================================================
+Switch::Switch (GuiContext& c, int paramIndex, juce::Colour accentColour, bool asPill) : ParamControl (c, paramIndex, accentColour), pill (asPill) {}
+
+void Switch::clicked (const juce::MouseEvent&)
+{
+    setValueAsGesture (getValue() < 0.5f ? 1.0f : 0.0f);
+}
+
+void Switch::paint (juce::Graphics& g)
+{
+    const bool on = getValue() >= 0.5f, hot = isMouseOver();
+    auto area = getLocalBounds().toFloat();
+
+    if (pill)
+    {
+        const auto r = area.reduced (0.5f);
+        g.setColour (on ? (hot ? accent.brighter (0.2f) : accent) : (hot ? colours::inkLine : colours::inkLight));
+        g.fillRoundedRectangle (r, juce::jmin (r.getHeight() * 0.5f, 9.0f));
+        drawLabel (g, caption, r.reduced (3.0f, 0.0f), FontWeight::SemiBold, juce::jmin (13.0f, r.getHeight() * 0.66f), on ? colours::ink : colours::cream);
+        return;
+    }
+
+    const float d = juce::jmin (11.0f, area.getHeight() - 3.0f);
+    const auto lamp = juce::Rectangle<float> (d, d).withCentre ({ area.getX() + d * 0.5f + 2.0f, area.getCentreY() });
+    if (on)
+    {
+        g.setColour (accent.withAlpha (0.28f));
+        g.fillEllipse (lamp.expanded (2.5f));
+    }
+    g.setColour (on ? accent : colours::inkDark);
+    g.fillEllipse (lamp);
+    g.setColour (on ? accent.brighter (0.4f) : (hot ? accent.withAlpha (0.8f) : colours::inkLine));
+    g.drawEllipse (lamp, 1.2f);
+    drawLabel (g, caption, area.withTrimmedLeft (d + 8.0f), FontWeight::Medium, 12.0f, on || hot ? colours::cream : colours::creamDim, juce::Justification::centredLeft);
+}
+
+//==============================================================================
+Segments::Segments (GuiContext& c, int paramIndex, juce::StringArray shortNames, juce::Colour accentColour)
+    : ParamControl (c, paramIndex, accentColour), names (std::move (shortNames))
+{
+    jassert (names.size() == (int) getInfo().max + 1);
+}
+
+void Segments::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() || e.mods.isCommandDown() || e.mods.isCtrlDown() || context.processor.getMidiMap().isLearning()) { ParamControl::mouseDown (e); return; }
+    setValueAsGesture (std::floor (e.position.x / (float) getWidth() * (float) names.size()));
+}
+
+void Segments::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    const float corner = juce::jmin (7.0f, area.getHeight() * 0.4f);
+    drawWell (g, area, corner);
+
+    const float w = area.getWidth() / (float) names.size();
+    const int selected = (int) getValue(), hovered = isMouseOver() ? (int) ((float) getMouseXYRelative().x / w) : -1;
+    for (int i = 0; i < names.size(); ++i)
+    {
+        const auto cell = area.withX (area.getX() + w * (float) i).withWidth (w).reduced (1.5f);
+        if (i == selected)
+        {
+            g.setColour (accent);
+            g.fillRoundedRectangle (cell, corner - 1.0f);
+        }
+        drawLabel (g, names[i], cell, FontWeight::SemiBold, juce::jmin (12.5f, area.getHeight() * 0.62f),
+                   i == selected ? colours::ink : (i == hovered ? accent : colours::creamDim));
+    }
+}
+
+//==============================================================================
+TinyButton::TinyButton (const juce::String& label, const juce::String& tip) : juce::Button (label)
+{
+    setTooltip (tip);
+    setTitle (tip.isNotEmpty() ? tip : label);
+    setWantsKeyboardFocus (false); // the keys belong to the host
+}
+
+void TinyButton::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() && onRightClick) onRightClick();
+    else                                      juce::Button::mouseDown (e);
+}
+
+void TinyButton::paintButton (juce::Graphics& g, bool isOver, bool isDown)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (isDown || getToggleState() ? colours::banana : isOver ? colours::inkLine : colours::inkLight);
+    g.fillRoundedRectangle (r, juce::jmin (5.0f, r.getHeight() * 0.4f));
+    drawLabel (g, getButtonText(), r, FontWeight::Bold, juce::jmin (13.0f, r.getHeight() * 0.72f), isDown || getToggleState() ? colours::ink : colours::cream);
+}
+
+} // namespace miguelo

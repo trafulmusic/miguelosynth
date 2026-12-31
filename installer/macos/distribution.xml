@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Installer.app shows and offers. English texts double as keys for resources/*.lproj/Localizable.strings -->
+<installer-gui-script minSpecVersion="2">
+    <title>Miguelo Synth</title>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="11.0"/>
+        </allowed-os-versions>
+    </volume-check>
+
+    <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="license.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+
+    <choices-outline>
+        <line choice="VST3"/>
+        <line choice="AU"/>
+        <line choice="CLAP"/>
+        <line choice="LV2"/>
+        <line choice="Standalone"/>
+    </choices-outline>
+
+    <choice id="VST3" title="VST3"
+            description="For Cubase, Ableton Live, FL Studio, Bitwig Studio, REAPER and most other hosts.">
+        <pkg-ref id="com.miguelo.miguelosynth.VST3"/>
+    </choice>
+    <choice id="AU" title="Audio Unit"
+            description="For Logic Pro, GarageBand and MainStage.">
+        <pkg-ref id="com.miguelo.miguelosynth.AU"/>
+    </choice>
+    <choice id="CLAP" title="CLAP"
+            description="For Bitwig Studio, REAPER and other hosts that speak CLAP.">
+        <pkg-ref id="com.miguelo.miguelosynth.CLAP"/>
+    </choice>
+    <choice id="LV2" title="LV2"
+            description="For Ardour, REAPER and other hosts that speak LV2.">
+        <pkg-ref id="com.miguelo.miguelosynth.LV2"/>
+    </choice>
+    <choice id="Standalone" title="Standalone app"
+            description="Miguelo on his own, no other music software needed.">
+        <pkg-ref id="com.miguelo.miguelosynth.Standalone"/>
+    </choice>
+
+    <pkg-ref id="com.miguelo.miguelosynth.VST3">VST3.pkg</pkg-ref>
+    <pkg-ref id="com.miguelo.miguelosynth.AU">AU.pkg</pkg-ref>
+    <pkg-ref id="com.miguelo.miguelosynth.CLAP">CLAP.pkg</pkg-ref>
+    <pkg-ref id="com.miguelo.miguelosynth.LV2">LV2.pkg</pkg-ref>
+    <pkg-ref id="com.miguelo.miguelosynth.Standalone">Standalone.pkg</pkg-ref>
+</installer-gui-script>

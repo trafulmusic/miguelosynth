@@ -1,0 +1,919 @@
+// Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
+// The preset library and what an instance does with it.
+#include "plugin/PluginProcessor.h"
+#include "plugin/RandomPatch.h"
+#include "support/MiniTest.h"
+#include "support/SylenthFiles.h"
+
+JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Weverything", "-Wshadow")
+#include <pluginterfaces/vst/ivstunits.h>
+JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+
+#include <atomic>
+#include <set>
+#include <thread>
+
+using namespace miguelo;
+using namespace sylenthfiles;
+
+namespace
+{
+/** Empties the (temporary) user folder. */
+struct CleanFolder
+{
+    CleanFolder()  { clean(); }
+    ~CleanFolder() { clean(); }
+    static void clean()
+    {
+        PresetLibrary::getUserFolder().deleteRecursively();
+        PresetLibrary::getUserFolder().createDirectory();
+        juce::SharedResourcePointer<PresetLibrary>()->rescan();
+    }
+};
+
+juce::File tempFile (const juce::String& name, const Bytes& content)
+{
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile (name);
+    file.replaceWithData (content.data(), content.size());
+    return file;
+}
+
+int indexOf (PresetManager& m, const juce::String& name)
+{
+    for (int i = 0; i < m.getNumPresets(); ++i)
+        if (m.getPreset (i).name == name) return i;
+    return -1;
+}
+
+Bytes bank (std::initializer_list<const char*> names)
+{
+    std::vector<sy::Patch> patches;
+    for (const auto* n : names) patches.push_back (blank (n));
+    return fxb (chunkOf (patches), (uint32_t) patches.size());
+}
+} // namespace
+
+TEST_CASE ("presets: JSON keeps every value")
+{
+    Rng rng;
+    float worst = 0.0f;
+    int texts = 0; // values that would read differently
+    for (int round = 0; round < 40; ++round)
+    {
+        PresetInfo a, b;
+        a.name = juce::String::fromUTF8 ("Pi\xc3\xb1" "a \"Colada\" \xf0\x9f\x8d\x8c");
+        a.category = "Pad";
+        if (round % 2 == 0) a.modWheel = rng.next01();
+        for (int i = 0; i < kNumParams; ++i)
+            a.values[(size_t) i] = paramInfo (i).inPreset ? normalisedToValue (paramInfo (i), rng.next01()) : paramInfo (i).def;
+        REQUIRE (PresetLibrary::fromJson (juce::JSON::parse (PresetLibrary::toText (PresetLibrary::toJson (a), round % 3 == 0)), b));
+        CHECK (a.name == b.name && a.category == b.category && a.modWheel.has_value() == b.modWheel.has_value());
+        for (int i = 0; i < kNumParams; ++i)
+        {
+            const auto& info = paramInfo (i);
+            worst = std::max (worst, std::abs (valueToNormalised (info, a.values[(size_t) i]) - valueToNormalised (info, b.values[(size_t) i])));
+            texts += std::abs (a.values[(size_t) i] - b.values[(size_t) i]) > 2.0e-4f * std::max (1.0f, std::abs (a.values[(size_t) i]));
+        }
+    }
+    CHECK_LT (worst, 0.02f); // of the way of a control: only tiny times near 0 lose that much
+    CHECK (texts == 0);
+}
+
+TEST_CASE ("presets: odd JSON gives legal values or nothing")
+{
+    PresetInfo p;
+    for (const char* text : { "", "{", "[]", "42", "{\"params\": 3}", "{\"name\": \"x\"}" }) CHECK (! PresetLibrary::fromJson (juce::JSON::parse (juce::String (text)), p));
+    REQUIRE (PresetLibrary::fromJson (juce::JSON::parse (juce::String (R"({ "params": { "a1_wave": "Accordion", "a1_volume": 1e30, "flt_a_cutoff": "nonsense",
+        "from_the_future": 3, "arp_on": "maybe", "delay_ms_l": -5, "a1_pan": null, "a1_note": [1,2], "solo": "Part A" }, "modWheel": 9 })")), p));
+    bool legal = true;
+    for (int i = 0; i < kNumParams; ++i) legal = legal && p.values[(size_t) i] >= paramInfo (i).min && p.values[(size_t) i] <= paramInfo (i).max;
+    CHECK (legal);
+    CHECK_NEAR (p.values[(size_t) globalParam (GloSolo)], 0.0f, 0.0f); // not part of a preset
+    CHECK_NEAR (*p.modWheel, 1.0f, 0.0f);
+}
+
+TEST_CASE ("presets: save, load, overwrite, delete")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int factory = m.getNumPresets(), volume = oscParam (0, OscVolume);
+
+    synth.setValue (volume, 33.0f);
+    CHECK (m.saveUserPreset ("  ", "Bass", {}, {}, {}, false).failed());
+    CHECK (m.saveUserPreset ("Slip / Peel?", "Bass", "Tester", {}, {}, false).wasOk());
+    CHECK (m.getNumPresets() == factory + 1);
+    CHECK (m.getCurrent().name == "Slip / Peel?");
+    CHECK (m.getCurrentIndex() == factory);
+    CHECK (! m.getPreset (factory).isFactory);
+    CHECK (m.saveUserPreset ("Slip / Peel?", "Bass", {}, {}, {}, false).failed()); // taken
+
+    synth.setValue (volume, 66.0f);
+    m.update();
+    CHECK (m.isModified());
+    CHECK (m.saveUserPreset ("Slip / Peel?", "Bass", {}, {}, {}, true).wasOk());
+    CHECK (! m.isModified());
+    CHECK (m.getNumPresets() == factory + 1);
+
+    m.initPatch();
+    CHECK_NEAR (synth.getValue (volume), 100.0f, 0.0f);
+    CHECK (m.getCurrentIndex() == -1);
+    m.load (factory);
+    CHECK_NEAR (synth.getValue (volume), 66.0f, 1.0e-3f);
+
+    CHECK (m.deletePreset (factory).wasOk());
+    CHECK (m.getNumPresets() == factory);
+    CHECK (m.getCurrentIndex() == -1);
+    CHECK_NEAR (synth.getValue (volume), 66.0f, 1.0e-3f); // the sound stays
+    if (factory > 0) CHECK (m.deletePreset (0).failed());
+}
+
+TEST_CASE ("presets: a new name, in the list and on the disk")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    for (const char* name : { "Alpha", "Beta" }) CHECK (m.saveUserPreset (name, "Bass", {}, {}, {}, false).wasOk());
+    CHECK (m.renamePreset (indexOf (m, "Alpha"), "Beta").failed()); // taken
+    CHECK (m.renamePreset (indexOf (m, "Alpha"), "  ").failed());
+    CHECK (m.renamePreset (indexOf (m, "Beta"), "Zeta / 2").wasOk()); // the current one
+    CHECK (m.getCurrent().name == "Zeta / 2" && m.getCurrentIndex() == indexOf (m, "Zeta / 2"));
+    CHECK (indexOf (m, "Beta") < 0 && ! PresetLibrary::getUserFolder().getChildFile ("Beta.miguelo").exists());
+    CHECK (PresetLibrary::getUserFolder().getNumberOfChildFiles (juce::File::findFiles) == 2);
+    CHECK (m.renamePreset (indexOf (m, "Alpha"), "alpha").wasOk()); // on some systems the same file
+    CHECK (indexOf (m, "alpha") >= 0 && m.getCurrent().name == "Zeta / 2");
+
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (tempFile ("Zoo.fxb", bank ({ "PD Zebra", "BS Ape", "LD Cat" })), imported).wasOk());
+    const int ape = indexOf (m, "BS Ape");
+    m.load (ape + 1);
+    CHECK (m.renamePreset (ape, "LD Cat").wasOk()); // two of a name are fine in a bank
+    CHECK (m.getPreset (ape).name == "LD Cat" && m.getPreset (ape).number == 2);
+    CHECK (m.getCurrentIndex() == ape + 1);
+    if (m.getPreset (0).isFactory) CHECK (m.renamePreset (0, "Mine now").failed());
+}
+
+TEST_CASE ("presets: sounds go into banks: at the end, before another one, or in its place")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (tempFile ("Zoo.fxb", bank ({ "PD Zebra", "BS Ape" })), imported).wasOk());
+    const int first = indexOf (m, "PD Zebra");
+    auto names = [&m, first]
+    {
+        juce::StringArray all;
+        for (int i = first; i < m.getNumPresets() && m.getPreset (i).bank == m.getPreset (first).bank; ++i) all.add (m.getPreset (i).name);
+        return all.joinIntoString (",");
+    };
+
+    m.initPatch();
+    synth.setValue (oscParam (0, OscVolume), 44.0f);
+    CHECK (m.saveUserPreset ("Mine", "Lead", {}, {}, "Zoo", false).wasOk());
+    CHECK (names() == "PD Zebra,BS Ape,Mine");
+    CHECK (m.getCurrentIndex() == first + 2 && m.getCurrent().number == 3 && ! m.isModified());
+    CHECK (m.saveUserPreset ("Mine", "Lead", {}, {}, "Zoo", false).failed());
+    synth.setValue (oscParam (0, OscVolume), 55.0f);
+    CHECK (m.saveUserPreset ("Mine", "Lead", {}, {}, "Zoo", true).wasOk());
+    CHECK (names() == "PD Zebra,BS Ape,Mine");
+    CHECK_NEAR (m.getPreset (first + 2).values[(size_t) oscParam (0, OscVolume)], 55.0f, 1.0e-3f);
+
+    const auto copied = m.getPreset (first + 2);
+    CHECK (m.paste (copied, first, false).wasOk());
+    CHECK (names() == "Mine,PD Zebra,BS Ape,Mine");
+    CHECK (m.getCurrentIndex() == first + 3); // still the one that was saved
+    CHECK (m.paste (copied, first + 2, true).wasOk());
+    CHECK (names() == "Mine,PD Zebra,Mine,Mine");
+    if (m.getPreset (0).isFactory) CHECK (m.paste (copied, 0, true).failed());
+
+    // Among the single ones it becomes another one
+    CHECK (m.saveUserPreset ("Mine", "Lead", {}, {}, {}, false).wasOk());
+    CHECK (m.paste (copied, m.getCurrentIndex(), false).wasOk());
+    CHECK (indexOf (m, "Mine (2)") >= 0 && m.getPreset (indexOf (m, "Mine (2)")).bank.isEmpty());
+
+    // A bank that is not there yet
+    CHECK (m.saveUserPreset ("First", "Lead", {}, {}, "Live / 2027", false).wasOk());
+    CHECK (m.getCurrent().bank == "Live  2027" || m.getCurrent().bank == "Live 2027");
+    CHECK (m.saveUserPreset ("Second", "Lead", {}, {}, m.getCurrent().bank, false).wasOk());
+    CHECK (m.getCurrent().number == 2);
+    CHECK (PresetLibrary::getUserFolder().findChildFiles (juce::File::findFiles, false, "Live*.miguelobank").size() == 1);
+}
+
+TEST_CASE ("presets: programs are the bank of the current preset, 128 at a time")
+{
+    const CleanFolder clean;
+    PresetList sounds (300);
+    for (int i = 0; i < 300; ++i)
+    {
+        getDefaultValues (sounds[(size_t) i].values.data());
+        sounds[(size_t) i].name = "Sound " + juce::String (i + 1);
+        sounds[(size_t) i].values[(size_t) oscParam (0, OscVolume)] = 0.25f * (float) i;
+    }
+    CHECK (PresetLibrary::writeBank (PresetLibrary::getUserFolder().getChildFile ("Big.miguelobank"), sounds).wasOk());
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    CHECK (synth.getNumPrograms() >= 1 && synth.getCurrentProgram() == 0);
+    m.load (indexOf (m, "Sound 200"));
+    CHECK (synth.getCurrentProgram() == 71);
+    CHECK (synth.getNumPrograms() == 128);
+    CHECK (synth.getProgramName (0) == "Sound 129" && synth.getProgramName (127) == "Sound 256");
+    synth.setCurrentProgram (1);
+    CHECK (m.getCurrent().name == "Sound 130");
+    CHECK_NEAR (synth.getValue (oscParam (0, OscVolume)), 0.25f * 129.0f, 1.0e-3f);
+
+    // What is not in the list keeps the place, and so does a session
+    m.initPatch();
+    CHECK (synth.getCurrentProgram() == 1);
+    m.load (indexOf (m, "Sound 300"));
+    CHECK (synth.getNumPrograms() == 44 && synth.getCurrentProgram() == 43);
+    synth.setCurrentProgram (44); // there is none
+    CHECK (m.getCurrent().name == "Sound 300");
+    juce::MemoryBlock state;
+    synth.getStateInformation (state);
+    MigueloProcessor other;
+    other.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (other.getCurrentProgram() == 43);
+}
+
+TEST_CASE ("presets: nothing gets lost when the disk does not play along")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const auto folder = PresetLibrary::getUserFolder();
+    CHECK (m.saveUserPreset ("Dear to me", "Bass", {}, {}, {}, false).wasOk());
+    const auto file = folder.getChildFile ("Dear to me.miguelo");
+    const auto text = file.loadFileAsString();
+    CHECK (text.contains ("Dear to me"));
+    CHECK (folder.getNumberOfChildFiles (juce::File::findFiles) == 1); // and no temporary ones
+
+    // Something that this version does not know stays in the file
+    file.replaceWithText (text.replaceFirstOccurrenceOf ("{", "{ \"fromTheFuture\": [1, 2, 3],"));
+    m.rescanUserFolder();
+    CHECK (m.renamePreset (indexOf (m, "Dear to me"), "Dearer").wasOk());
+    CHECK (folder.getChildFile ("Dearer.miguelo").loadFileAsString().contains ("fromTheFuture"));
+
+    // Nowhere to write to
+    const auto blocked = folder.getSiblingFile ("not a folder");
+    blocked.replaceWithText ("x");
+    CHECK (m.exportPreset (blocked.getChildFile ("Lost.miguelo")).failed());
+    CHECK (blocked.loadFileAsString() == "x");
+    blocked.deleteFile();
+}
+
+TEST_CASE ("presets: names that some system cannot have as a file")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int before = m.getNumPresets();
+    const char* names[] { "~peel", "CON", "nul.txt", "Arp C", "Arp C#", "...", "a/b:c*d?", ".hidden", "\xf0\x9f\x8d\x8c" };
+    for (const auto* name : names) CHECK (m.saveUserPreset (juce::String::fromUTF8 (name), "Bass", {}, {}, {}, false).wasOk());
+    CHECK (m.getNumPresets() == before + (int) std::size (names));
+    for (const auto* name : names) CHECK (indexOf (m, juce::String::fromUTF8 (name)) >= 0);
+    for (const auto& f : PresetLibrary::getUserFolder().findChildFiles (juce::File::findFiles, false))
+        CHECK (! f.getFileName().startsWithChar ('.') && ! f.getFileNameWithoutExtension().equalsIgnoreCase ("con"));
+}
+
+TEST_CASE ("presets: loading is one step to undo, and A/B keeps two sounds")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int volume = oscParam (0, OscVolume);
+    synth.setValue (volume, 20.0f);
+    CHECK (m.saveUserPreset ("One", "Bass", {}, {}, {}, false).wasOk());
+    m.initPatch();
+    synth.setValue (volume, 90.0f);
+    m.load (indexOf (m, "One"));
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+    CHECK (synth.getUndoManager().undo());
+    m.update();
+    CHECK_NEAR (synth.getValue (volume), 90.0f, 1.0e-3f);
+    CHECK (m.getCurrent().name == "Init" && m.isModified());
+    CHECK (synth.getUndoManager().redo());
+    m.update();
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+    CHECK (m.getCurrent().name == "One" && ! m.isModified());
+
+    m.copyActiveToOther();
+    m.toggleAB();
+    CHECK (m.isShowingB());
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+    synth.setValue (volume, 70.0f);
+    m.toggleAB();
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+    m.toggleAB();
+    CHECK_NEAR (synth.getValue (volume), 70.0f, 1.0e-3f);
+
+    // Each side knows its preset
+    m.initPatch();
+    CHECK (m.getCurrent().name == "Init");
+    m.toggleAB();
+    CHECK (m.getCurrent().name == "One" && ! m.isShowingB());
+    CHECK (m.getCurrentIndex() == indexOf (m, "One"));
+    m.toggleAB();
+    CHECK (m.getCurrent().name == "Init" && m.getCurrentIndex() == -1);
+}
+
+TEST_CASE ("presets: undo takes back one thing at a time, and only what the user did")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 64);
+    auto& m = synth.getPresets();
+    auto& history = synth.getUndoManager();
+    const int volume = oscParam (0, OscVolume), cutoff = filterCtrlParam (FcCutoff), solo = globalParam (GloSolo);
+    synth.setValue (volume, 20.0f);
+    CHECK (m.saveUserPreset ("One", "Bass", {}, {}, {}, false).wasOk());
+    m.initPatch();
+    m.load (indexOf (m, "One"));
+
+    // A fader of the MIDI keyboard, many moves long, is not part of loading the preset
+    juce::AudioBuffer<float> audio (2, 64);
+    const float before = synth.getValue (cutoff);
+    for (int value : { 30, 60, 90 })
+    {
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 74, value), 0);
+        synth.processBlock (audio, midi);
+        synth.update();
+    }
+    CHECK_GT (synth.getValue (cutoff), before + 10.0f);
+    CHECK (history.undo());
+    CHECK_NEAR (synth.getValue (cutoff), before, 1.0e-3f);
+    CHECK (m.getCurrent().name == "One");
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+
+    // Two faders that move together leave one entry each time, however long they do
+    history.beginNewTransaction();
+    const float resonance = synth.getValue (filterCtrlParam (FcReso));
+    for (int value = 0; value < 100; ++value)
+    {
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 74, value), 0);
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 71, value), 0);
+        synth.processBlock (audio, midi);
+        synth.update();
+    }
+    CHECK_GT (synth.getValue (filterCtrlParam (FcReso)), resonance);
+    CHECK (history.getNumActionsInCurrentTransaction() == 1);
+    CHECK (history.undo());
+    CHECK_NEAR (synth.getValue (cutoff), before, 1.0e-3f);
+    CHECK_NEAR (synth.getValue (filterCtrlParam (FcReso)), resonance, 1.0e-3f);
+
+    // Neither is a switch
+    synth.setValue (solo, 1.0f);
+    history.beginNewTransaction();
+    CHECK (history.undo());
+    CHECK_NEAR (synth.getValue (solo), 0.0f, 0.0f);
+    CHECK (m.getCurrent().name == "One");
+
+    // What the host automates is not the user's work. It does not cost them what they could redo either.
+    CHECK (history.canRedo());
+    for (int i = 0; i < 100; ++i)
+    {
+        synth.getParam (cutoff).setValueNotifyingHost (0.01f * (float) i);
+        synth.update();
+    }
+    synth.getState().copyState();
+    CHECK (history.canRedo());
+    CHECK (history.redo());
+    CHECK_NEAR (synth.getValue (solo), 1.0f, 0.0f);
+}
+
+TEST_CASE ("presets: an export follows a program change at once")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 512);
+    auto& m = synth.getPresets();
+    m.initPatch();
+    CHECK (m.saveUserPreset ("Loud", "Bass", {}, {}, "Set", false).wasOk());
+    synth.setValue (oscParam (0, OscVolume), 0.0f);
+    CHECK (m.saveUserPreset ("Mute", "Bass", {}, {}, "Set", false).wasOk());
+
+    // No update(): the audio is far ahead of the timer that would call it
+    const auto levelAfter = [&] (int program)
+    {
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::programChange (1, program), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 1);
+        synth.processBlock (audio, midi);
+        for (int i = 0; i < 10; ++i) synth.processBlock (audio, midi = {});
+        const float level = audio.getMagnitude (0, 512);
+        midi.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+        for (int i = 0; i < 20; ++i) { synth.processBlock (audio, midi); midi.clear(); }
+        return level;
+    };
+    CHECK_LT (levelAfter (0), 1.0e-6f); // in real time only update() loads it
+    synth.setNonRealtime (true);
+    CHECK_GT (levelAfter (0), 0.05f);
+    CHECK_LT (levelAfter (1), 1.0e-6f);
+    CHECK_GT (levelAfter (0), 0.05f);
+    synth.update(); // now the parameters follow
+    CHECK (m.getCurrent().name == "Loud");
+    CHECK_GT (levelAfter (0), 0.05f);
+
+    // What the song automates after that counts, although the timer has not loaded anything yet
+    synth.setValue (mixerParam (MixMain), 70.0f);
+    CHECK_LT (levelAfter (1), 1.0e-6f);
+    CHECK_GT (levelAfter (0), 0.05f);
+    synth.getParam (mixerParam (MixMain)).setValueNotifyingHost (0.0f);
+    juce::AudioBuffer<float> audio (2, 512);
+    juce::MidiBuffer note;
+    note.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+    for (int i = 0; i < 10; ++i) { synth.processBlock (audio, note); note.clear(); }
+    CHECK_LT (audio.getMagnitude (0, 512), 1.0e-3f);
+}
+
+namespace
+{
+/** What a VST3 host offers a plugin that has a list of programs. */
+struct ProgramListener final : Steinberg::Vst::IUnitHandler
+{
+    int notices = 0;
+
+    Steinberg::tresult PLUGIN_API queryInterface (const Steinberg::TUID id, void** result) override
+    {
+        const bool known = std::memcmp (id, Steinberg::Vst::IUnitHandler_iid, sizeof (Steinberg::TUID)) == 0;
+        *result = known ? this : nullptr;
+        return known ? Steinberg::kResultOk : Steinberg::kNoInterface;
+    }
+    Steinberg::uint32 PLUGIN_API addRef() override  { return 1; }
+    Steinberg::uint32 PLUGIN_API release() override { return 1; }
+    Steinberg::tresult PLUGIN_API notifyUnitSelection (Steinberg::Vst::UnitID) override { return Steinberg::kResultOk; }
+    Steinberg::tresult PLUGIN_API notifyProgramListChange (Steinberg::Vst::ProgramListID, Steinberg::int32) override
+    {
+        ++notices;
+        return Steinberg::kResultOk;
+    }
+};
+}
+
+TEST_CASE ("presets: VST3 hosts hear when the programs have other names")
+{
+    const CleanFolder clean;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+    MigueloProcessor synth;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    ProgramListener host;
+    synth.getVST3ClientExtensions()->setIComponentHandler (&host);
+    auto& m = synth.getPresets();
+    for (const char* name : { "One", "Two" }) CHECK (m.saveUserPreset (name, "Bass", {}, {}, "Set", false).wasOk());
+    synth.update();
+    CHECK (host.notices == 1 && synth.getProgramName (1) == "Two" && synth.getNumPrograms() == 128);
+    m.load (indexOf (m, "One"));
+    synth.update();
+    CHECK (host.notices == 1);
+    CHECK (m.renamePreset (indexOf (m, "Two"), "Three").wasOk());
+    synth.update();
+    CHECK (host.notices == 2 && synth.getProgramName (1) == "Three");
+    m.loadFactoryPreset (0);
+    synth.update();
+    CHECK (host.notices == (PresetLibrary::getFactoryPresets().empty() ? 2 : 3));
+}
+
+TEST_CASE ("presets: hosts that read the list of programs only once always see the factory's")
+{
+    if (PresetLibrary::getFactoryPresets().size() < 2) return;
+    const CleanFolder clean;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_AudioUnit);
+    MigueloProcessor synth;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    const auto second = PresetLibrary::getFactoryPresets()[1].name;
+    CHECK (synth.getPresets().saveUserPreset ("Mine", "Bass", {}, {}, "Set", false).wasOk());
+    CHECK (synth.getProgramName (1) == second);
+    CHECK (synth.getCurrentProgram() == synth.getNumPrograms() && synth.getProgramName (synth.getCurrentProgram()) == "Mine"); // Apple's code takes no number below zero
+    synth.setCurrentProgram (1);
+    CHECK (synth.getPresets().getCurrent().name == second && synth.getCurrentProgram() == 1);
+}
+
+TEST_CASE ("presets: an Audio Unit's host that chooses one on another thread has it at once, and Undo takes it back")
+{
+    if (PresetLibrary::getFactoryPresets().size() < 6) return;
+    const CleanFolder clean;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_AudioUnit);
+    MigueloProcessor synth;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    const auto before = synth.getPresets().getCurrent().name;
+    juce::String found;
+    std::atomic<bool> done { false };
+    std::thread host ([&]
+    {
+        synth.setCurrentProgram (5);
+        found = synth.getPresets().getCurrent().name;
+        done = true;
+    });
+    while (! done) { juce::Thread::sleep (5); synth.update(); } // the timer does it otherwise
+    host.join();
+    CHECK (found == PresetLibrary::getFactoryPresets()[5].name && found != before);
+    CHECK (synth.getUndoManager().undo() && synth.getPresets().getCurrent().name == before);
+}
+
+TEST_CASE ("presets: an Audio Unit's host that chooses one while an older one is being loaded does not get the older one")
+{
+    if (PresetLibrary::getFactoryPresets().size() < 7) return;
+    const CleanFolder clean;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_AudioUnit);
+    MigueloProcessor synth;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    synth.prepareToPlay (48000.0, 64);
+    juce::AudioBuffer<float> audio (2, 64);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::programChange (1, 5), 0); // the older one comes from a keyboard
+    synth.processBlock (audio, midi);
+
+    juce::String found;
+    std::atomic<bool> done { false };
+    std::thread host;
+    struct Once final : juce::AudioProcessorValueTreeState::Listener
+    {
+        std::function<void()> action;
+        void parameterChanged (const juce::String&, float) override { if (const auto f = std::exchange (action, nullptr)) f(); }
+    } whileLoading;
+    whileLoading.action = [&]
+    {
+        host = std::thread ([&]
+        {
+            synth.setCurrentProgram (6);
+            found = synth.getPresets().getCurrent().name;
+            done = true;
+        });
+        juce::Thread::sleep (30); // until it waits
+    };
+    for (const auto& info : paramTable()) synth.getState().addParameterListener (juce::String (info.id), &whileLoading);
+    for (int i = 0; i < 100 && ! done; ++i) { synth.update(); juce::Thread::sleep (5); }
+    for (const auto& info : paramTable()) synth.getState().removeParameterListener (juce::String (info.id), &whileLoading);
+    REQUIRE (host.joinable());
+    host.join();
+    CHECK (found == PresetLibrary::getFactoryPresets()[6].name);
+}
+
+TEST_CASE ("presets: imports a Sylenth1 preset and loads it")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    auto patch = blank ("BS Test Tube");
+    patch.raw[sy::OscA1 + sy::OscVoiceCounts] = 0.5f;
+    patch.raw[sy::MiscSlots + 2] = 2.0f / 11.0f; // uses the wheel
+    patch.raw[sy::ModWheel] = 0.75f;
+    const auto file = tempFile ("whatever.fxp", fxp (chunkOf ({ patch })));
+
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (file, imported).wasOk());
+    CHECK (imported.count == 1);
+    CHECK (m.getCurrent().name == "BS Test Tube");
+    CHECK (m.getCurrent().category == "Bass");
+    CHECK_NEAR (synth.getValue (oscParam (0, OscVoices)), 4.0f, 0.0f);
+
+    synth.prepareToPlay (48000.0, 64);
+    juce::AudioBuffer<float> audio (2, 64);
+    juce::MidiBuffer midi;
+    synth.processBlock (audio, midi);
+    CHECK_NEAR (synth.getTelemetry().modWheel.load(), 0.75f, 1.0e-6f);
+    m.initPatch();
+
+    // A second time: the same file, not a copy
+    const int before = m.getNumPresets();
+    CHECK (m.importFile (file, imported).wasOk());
+    CHECK (m.getNumPresets() == before);
+    file.deleteFile();
+}
+
+TEST_CASE ("presets: what was imported is found again, also with accents that are characters of their own, as Macs write them")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    PresetLibrary::Imported imported;
+    const auto dropped = tempFile (juce::String (u8"An\u0303os 80.fxb"), bank ({ "PD Zebra", "BS Ape" }));
+    CHECK (m.importFile (dropped, imported).wasOk());
+    int found = 0;
+    for (int i = 0; i < m.getNumPresets(); ++i) found += m.getPreset (i).file == imported.file;
+    CHECK (found == 2);
+
+   #if JUCE_MAC
+    const auto first = imported.file; // the Finder drops the name as it is on the disk, but in a list of files it has whole letters
+    CHECK (m.importFile (juce::File (dropped.getFullPathName().convertToPrecomposedUnicode()), imported).wasOk());
+    CHECK (imported.file == first);
+   #endif
+
+    CHECK (m.importFile (tempFile (juce::String (u8"Cancio\u0301n.fxp"), fxp (chunkOf ({ blank ("Init") }))), imported).wasOk());
+    CHECK (m.getCurrent().file == imported.file && m.getCurrent().name.startsWith ("Canci"));
+}
+
+TEST_CASE ("presets: imports a Sylenth1 bank in order, for all instances")
+{
+    const CleanFolder clean;
+    MigueloProcessor one, two;
+    auto& m = one.getPresets();
+    const int before = m.getNumPresets(), other = two.getPresets().getNumPresets();
+    const auto file = tempFile ("Zoo.fxb", bank ({ "PD Zebra", "BS Ape", "Init", "LD Cat", "BS Ape" }));
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (file, imported).wasOk());
+    CHECK (imported.count == 4);
+    REQUIRE (m.getNumPresets() == before + 4);
+    const char* names[] { "PD Zebra", "BS Ape", "LD Cat", "BS Ape" };
+    for (int i = 0; i < 4; ++i)
+    {
+        CHECK (m.getPreset (before + i).name == names[i]);
+        CHECK (m.getPreset (before + i).bank == "Zoo");
+    }
+    CHECK (m.getPreset (before).category == "Pad");
+
+    CHECK (two.getPresets().getNumPresets() == other); // still its old view, safe to use
+    two.getPresets().rescanUserFolder();
+    CHECK (two.getPresets().getNumPresets() == before + 4);
+
+    // Program changes count within the bank; two sounds of the same name are told apart
+    m.load (before + 1);
+    m.loadProgram (3);
+    CHECK (m.getCurrentIndex() == before + 3);
+    m.rescanUserFolder();
+    CHECK (m.getCurrentIndex() == before + 3);
+    m.loadProgram (4);
+    CHECK (m.getCurrentIndex() == before + 3); // there is none
+    m.loadPrevious();
+    CHECK (m.getCurrentIndex() == before + 2);
+
+    // Taking a sound out of a bank, and the last ones
+    CHECK (m.deletePreset (before + 1).wasOk());
+    CHECK (m.getNumPresets() == before + 3);
+    CHECK (m.getPreset (before + 1).name == "LD Cat");
+    CHECK (m.getCurrentIndex() == before + 1); // it moved up
+    for (int i = 0; i < 3; ++i) CHECK (m.deletePreset (before).wasOk());
+    CHECK (m.getNumPresets() == before);
+    file.deleteFile();
+}
+
+TEST_CASE ("presets: imports a whole folder")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int before = m.getNumPresets();
+    const auto pack = PresetLibrary::getUserFolder().getSiblingFile ("Tropical Pack");
+    auto put = [&pack] (const char* path, const Bytes& content)
+    {
+        const auto file = pack.getChildFile (path);
+        file.getParentDirectory().createDirectory();
+        file.replaceWithData (content.data(), content.size());
+    };
+    put ("Basses/BS 10.fxp", fxp (chunkOf ({ blank ("BS Ten") })));
+    put ("Basses/BS 2.FXP", fxp (chunkOf ({ blank ("BS Two") })));
+    put ("Basses/readme.txt", Bytes (20, 'x'));
+    put ("Leads/broken.fxp", Bytes (200, 7));
+    put ("Loose.fxp", fxp (chunkOf ({ blank ("LD Loose") })));
+    put ("Banks/Zoo.fxb", bank ({ "PD Zebra", "BS Ape" }));
+
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (pack, imported).wasOk());
+    CHECK (imported.count == 5 && imported.skipped == 1);
+    REQUIRE (m.getNumPresets() == before + 5);
+    const std::pair<const char*, const char*> expected[] { { "Tropical Pack", "LD Loose" }, { "Tropical Pack - Basses", "BS Two" }, { "Tropical Pack - Basses", "BS Ten" },
+                                                           { "Zoo", "PD Zebra" }, { "Zoo", "BS Ape" } };
+    for (int i = 0; i < 5; ++i)
+    {
+        CHECK (m.getPreset (before + i).bank == expected[i].first);
+        CHECK (m.getPreset (before + i).name == expected[i].second);
+    }
+
+    // Again: nothing new. And what is already ours is not imported into itself.
+    CHECK (m.importFile (pack, imported).wasOk());
+    CHECK (m.importFile (PresetLibrary::getUserFolder(), imported).failed());
+    CHECK (m.getNumPresets() == before + 5);
+
+    pack.getChildFile ("Leads").copyDirectoryTo (pack.getSiblingFile ("Nothing useful"));
+    CHECK (m.importFile (pack.getSiblingFile ("Nothing useful"), imported).failed());
+    pack.getSiblingFile ("Nothing useful").deleteRecursively();
+    pack.deleteRecursively();
+}
+
+TEST_CASE ("presets: deletes a whole bank and nothing else")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int before = m.getNumPresets();
+    CHECK (m.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    PresetLibrary::Imported imported;
+    for (const char* name : { "Zoo.fxb", "Farm.fxb" })
+    {
+        const auto file = tempFile (name, bank ({ "PD Zebra", "BS Ape" }));
+        CHECK (m.importFile (file, imported).wasOk());
+        file.deleteFile();
+    }
+    const auto folder = PresetLibrary::getUserFolder();
+    folder.getChildFile ("Live set").createDirectory();
+    folder.getChildFile ("Mine.miguelo").copyFileTo (folder.getChildFile ("Live set/Stage.miguelo"));
+   #if ! JUCE_WINDOWS
+    folder.getChildFile ("Live set/.DS_Store").create(); // the Finder has shown it
+   #endif
+    m.rescanUserFolder();
+    REQUIRE (m.getNumPresets() == before + 6);
+
+    CHECK (m.deleteBank ("Zoo").wasOk());
+    CHECK (m.getNumPresets() == before + 4);
+    CHECK (folder.getChildFile ("Farm.miguelobank").existsAsFile() && ! folder.getChildFile ("Zoo.miguelobank").exists());
+    CHECK (m.deleteBank ("Live set").wasOk());
+    CHECK (! folder.getChildFile ("Live set").exists());
+    CHECK (m.deleteBank ({}).wasOk()); // the user's single presets are not a bank
+    CHECK (m.getNumPresets() == before + 3 && indexOf (m, "Mine") >= 0);
+}
+
+TEST_CASE ("presets: two banks of the same name live side by side, and neither is imported twice")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int before = m.getNumPresets();
+    PresetLibrary::Imported imported;
+    for (int round = 0; round < 2; ++round)
+        for (const char* name : { "BS One", "BS Other" })
+        {
+            const auto file = tempFile ("Twin.fxb", bank ({ name, "PD Same" }));
+            CHECK (m.importFile (file, imported).wasOk());
+            file.deleteFile();
+        }
+    CHECK (m.getNumPresets() == before + 4);
+    CHECK (indexOf (m, "BS One") >= 0 && indexOf (m, "BS Other") >= 0);
+}
+
+TEST_CASE ("presets: a full Sylenth1 bank is there in no time")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    std::vector<sy::Patch> patches;
+    Rng rng;
+    for (int i = 0; i < 512; ++i)
+    {
+        patches.push_back (blank (juce::String (i).toRawUTF8()));
+        for (int k = sy::EnvLfoAmounts; k < sy::MiscSlots; ++k) patches.back().raw[(size_t) k] = rng.next01();
+    }
+    const auto file = tempFile ("Full.fxb", fxb (chunkOf (patches), 512));
+    const int before = m.getNumPresets();
+    PresetLibrary::Imported imported;
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    CHECK (m.importFile (file, imported).wasOk());
+    CHECK (m.deletePreset (before + 200).wasOk());
+    const auto seconds = 0.001 * (juce::Time::getMillisecondCounterHiRes() - start);
+    INFO ("512 sounds imported, one deleted: %.2f s", seconds);
+    CHECK_LT (seconds, 5.0);
+    CHECK (m.getNumPresets() == before + 511);
+    file.deleteFile();
+}
+
+TEST_CASE ("presets: a folder that takes the name of a bank does not get mixed up with it")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const auto folder = PresetLibrary::getUserFolder();
+    const int before = m.getNumPresets();
+    CHECK (m.saveUserPreset ("In the bank", "Bass", {}, {}, "Live set", false).wasOk());
+    CHECK (m.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    folder.getChildFile ("Live set").createDirectory(); // while the bank is known already
+    folder.getChildFile ("Mine.miguelo").copyFileTo (folder.getChildFile ("Live set/In the folder.miguelo"));
+    m.rescanUserFolder();
+    REQUIRE (m.getNumPresets() == before + 3);
+    CHECK (m.deleteBank ("Live set").wasOk());
+    CHECK (m.getNumPresets() == before + 2 && indexOf (m, "In the bank") >= 0);
+}
+
+TEST_CASE ("presets: of several with one name, only the one that is loaded gets replaced")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth, other;
+    auto& m = synth.getPresets();
+    const int volume = oscParam (0, OscVolume);
+    PresetLibrary::Imported imported;
+    CHECK (m.importFile (tempFile ("Zoo.fxb", bank ({ "BS Ape", "PD Zebra", "BS Ape" })), imported).wasOk());
+    const int first = indexOf (m, "BS Ape");
+    m.load (first + 2);
+    synth.setValue (volume, 12.0f);
+    CHECK (m.saveUserPreset ("BS Ape", "Bass", {}, {}, "Zoo", true).wasOk());
+    CHECK (m.getCurrentIndex() == first + 2);
+    CHECK_NEAR (m.getPreset (first + 2).values[(size_t) volume], 12.0f, 1.0e-3f);
+    CHECK (std::abs (m.getPreset (first).values[(size_t) volume] - 12.0f) > 1.0f);
+
+    // Somebody else deletes it: its namesake does not become the current one
+    auto& theirs = other.getPresets();
+    theirs.rescanUserFolder();
+    CHECK (theirs.deletePreset (first + 2).wasOk());
+    m.rescanUserFolder();
+    CHECK (m.getPreset (first).name == "BS Ape" && m.getCurrentIndex() == -1);
+
+    // Long names stay apart, too
+    PresetInfo sound = m.getPreset (first);
+    sound.name = juce::String::repeatedString ("x", 64);
+    CHECK (m.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    for (int i = 0; i < 3; ++i) CHECK (m.paste (sound, indexOf (m, "Mine"), false).wasOk());
+    std::set<juce::String> names;
+    for (int i = 0; i < m.getNumPresets(); ++i)
+        if (const auto& p = m.getPreset (i); p.name.startsWith ("xxx")) names.insert (p.name);
+    CHECK (names.size() == 3);
+}
+
+TEST_CASE ("presets: refuses files it cannot read without leaving anything behind")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int before = m.getNumPresets();
+    PresetLibrary::Imported imported;
+    const std::pair<const char*, Bytes> files[] { { "a.fxp", fxp (chunkOf ({ blank ("X") }), "X", "Mass") }, { "b.fxb", Bytes (3000, 7) }, { "c.fxp", {} },
+                                                  { "d.miguelo", Bytes (50, '{') }, { "e.miguelobank", {} } };
+    for (const auto& [name, content] : files)
+    {
+        const auto file = tempFile (name, content);
+        const auto result = m.importFile (file, imported);
+        CHECK (result.failed());
+        CHECK (result.getErrorMessage().contains (name));
+        file.deleteFile();
+    }
+    CHECK (m.importFile (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("does not exist.fxp"), imported).failed());
+    CHECK (m.getNumPresets() == before);
+    CHECK (PresetLibrary::getUserFolder().getNumberOfChildFiles (juce::File::findFiles) == 0);
+}
+
+TEST_CASE ("presets: reads zlib-packed Sylenth1 files")
+{
+    const CleanFolder clean;
+    const auto plain = chunkOf ({ blank ("LD Packed") });
+    juce::MemoryOutputStream packed;
+    {
+        juce::GZIPCompressorOutputStream zlib (packed, 9);
+        zlib.write (plain.data(), plain.size());
+    }
+    const auto* data = static_cast<const uint8_t*> (packed.getData());
+    const auto file = tempFile ("packed.fxp", fxp (Bytes (data, data + packed.getDataSize())));
+    PresetList presets;
+    bool isBank = true;
+    CHECK (PresetLibrary::readFile (file, presets, isBank).wasOk());
+    CHECK (! isBank);
+    REQUIRE (presets.size() == 1);
+    CHECK (presets[0].name == "LD Packed");
+    file.deleteFile();
+}
+
+TEST_CASE ("presets: a subfolder is a bank too, and banks survive a round trip")
+{
+    const CleanFolder clean;
+    PresetList sounds (3);
+    for (int i = 0; i < 3; ++i)
+    {
+        getDefaultValues (sounds[(size_t) i].values.data());
+        sounds[(size_t) i].name = "Sound " + juce::String (3 - i);
+        sounds[(size_t) i].category = "Keys";
+    }
+    const auto folder = PresetLibrary::getUserFolder();
+    CHECK (PresetLibrary::writeBank (folder.getChildFile ("Mine.miguelobank"), sounds).wasOk());
+    folder.getChildFile ("Live set").createDirectory();
+    folder.getChildFile ("Live set/one.miguelo").replaceWithText (PresetLibrary::toText (PresetLibrary::toJson (sounds[0])));
+
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int first = m.getNumPresets() - 4;
+    REQUIRE (first >= 0);
+    CHECK (m.getPreset (first).bank == "Live set");
+    CHECK (m.getPreset (first + 1).bank == "Mine" && m.getPreset (first + 1).name == "Sound 3");
+    CHECK (m.getPreset (first + 3).name == "Sound 1");
+}
+
+TEST_CASE ("presets: Randomise makes sound, at a sensible level")
+{
+    MigueloProcessor synth;
+    synth.prepareToPlay (44100.0, 512);
+    juce::AudioBuffer<float> audio (2, 512);
+    Rng rng;
+    float quietest = 100.0f, loudest = 0.0f;
+    double thinking = 0.0;
+    for (int round = 0; round < 60; ++round)
+    {
+        const double start = juce::Time::getMillisecondCounterHiRes();
+        const auto values = randomPatch (rng);
+        thinking += juce::Time::getMillisecondCounterHiRes() - start;
+        for (int i = 0; i < kNumParams; ++i)
+            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (valueToNormalised (paramInfo (i), values[(size_t) i]));
+        synth.reset();
+        float peak = 0.0f;
+        for (int block = 0; block < 100; ++block) // more than a second
+        {
+            juce::MidiBuffer midi;
+            if (block == 0)
+                for (int note : { 48, 55, 60 }) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+            synth.processBlock (audio, midi);
+            peak = std::max (peak, audio.getMagnitude (0, 512));
+        }
+        quietest = std::min (quietest, peak);
+        loudest = std::max (loudest, peak);
+    }
+    INFO ("60 random patches, a chord of three: peaks from %.1f to %.1f dBFS, %.0f ms to make one", gainToDb (quietest), gainToDb (loudest), thinking / 60.0);
+    CHECK_GT (gainToDb (quietest), -16.0f);
+    CHECK_LT (gainToDb (loudest), -1.0f);
+}

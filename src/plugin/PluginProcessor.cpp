@@ -1,0 +1,472 @@
+// Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
+
+#include "PluginProcessor.h"
+
+#include "gui/PluginEditor.h"
+
+namespace miguelo
+{
+namespace
+{
+
+/** The host's view of one table entry: same range, texts and knob law as in the engine. */
+class HostParameter final : public juce::RangedAudioParameter
+{
+public:
+    /** The table is immutable and outlives every parameter. The number puts a parameter into its place in the list of an Audio Unit.
+        Logic and GarageBand find their automation by that place: what a later version adds needs numbers above all of these. */
+    explicit HostParameter (const ParamInfo& p)
+        : RangedAudioParameter ({ p.id, 1 + (int) (&p - paramTable().data()) }, p.name, juce::AudioProcessorParameterWithIDAttributes().withAutomatable (p.automatable)),
+          info (p),
+          range (p.min, p.max,
+                 [&p] (float, float, float n) { return normalisedToValue (p, snap (p, n)); },
+                 [&p] (float, float, float v) { return snap (p, valueToNormalised (p, v)); },
+                 [&p] (float, float, float v) { return sanitiseValue (p, v); }),
+          position (getDefaultValue())
+    {
+    }
+
+    const juce::NormalisableRange<float>& getNormalisableRange() const override { return range; }
+    float getValue() const override                              { return position.load (std::memory_order_relaxed); }
+    void setValue (float n) override                             { position.store (snap (info, n), std::memory_order_relaxed); }
+    float getDefaultValue() const override                       { return snap (info, valueToNormalised (info, info.def)); }
+
+    juce::String getText (float n, int maximumLength) const override
+    {
+        const auto text = juce::String::fromUTF8 (valueToText (info, range.convertFrom0to1 (n)).c_str());
+        return maximumLength > 0 ? text.substring (0, maximumLength) : text;
+    }
+    float getValueForText (const juce::String& text) const override { return convertTo0to1 (textToValue (info, text.toStdString())); }
+
+    bool isDiscrete() const override                             { return info.type != ParamType::Float; }
+    bool isBoolean() const override                              { return info.type == ParamType::Bool; }
+    int getNumSteps() const override                             { return isDiscrete() ? (int) (info.max - info.min) + 1 : AudioProcessorParameter::getNumSteps(); }
+
+private:
+    /** Knobs have a million positions and lists one per entry. So a value that goes through a file or a
+        text, with their rounding, comes back as exactly the same number. */
+    static float snap (const ParamInfo& p, float n)
+    {
+        const float steps = p.type == ParamType::Float ? 1048576.0f : p.max - p.min;
+        return std::round (juce::jlimit (0.0f, 1.0f, n) * steps) / steps;
+    }
+
+    const ParamInfo& info;
+    const juce::NormalisableRange<float> range;
+    std::atomic<float> position;
+};
+
+} // namespace
+
+//==============================================================================
+juce::AudioProcessorValueTreeState::ParameterLayout MigueloProcessor::createLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    for (const auto& info : paramTable()) layout.add (std::make_unique<HostParameter> (info));
+    return layout;
+}
+
+MigueloProcessor::MigueloProcessor (int factoryPreset)
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "MigueloSynth", createLayout()), // automation does not belong into the history, which is not made for several threads
+      presets (apvts, undoManager, [this] { return getModWheel(); }, [this] (float position) { setModWheelFromGui (position); })
+{
+    for (int i = 0; i < kNumParams; ++i)
+    {
+        params[(size_t) i] = apvts.getParameter (juce::String (paramInfo (i).id));
+        jassert (params[(size_t) i] != nullptr);
+        params[(size_t) i]->addListener (this);
+    }
+    presets.loadFactoryPreset (factoryPreset);
+    undoManager.clearUndoHistory();
+    reportedLoads = presets.getLoadCount();
+    reportedNames = presets.getNamesVersion();
+    vst3Programs.setNames (presets.getProgramNames());
+
+    positions.fill (-1.0f); // none of them has been read
+    startTimerHz (60);
+}
+
+MigueloProcessor::~MigueloProcessor()
+{
+   #if JUCE_LINUX || JUCE_BSD
+    // Without a window, JUCE's VST3 wrapper runs the timers on a thread of its own. It holds that one while it deletes the
+    // component, but not for the controller. So with a host that drops the controller last, a timer could still be at work here.
+    if (wrapperType == wrapperType_VST3) messageThreadStands.emplace();
+   #endif
+    stopTimer();
+    for (auto* p : params) p->removeListener (this);
+}
+
+/** Whatever moves a control for the user does it with a gesture, on the message thread: window, MIDI controllers, setValue(). */
+void MigueloProcessor::parameterGestureChanged (int index, bool starts)
+{
+    struct Moves final : juce::UndoableAction
+    {
+        struct Move { juce::RangedAudioParameter* param; float from, to; };
+        std::vector<Move> moves; // one per parameter, however long several controllers move together
+
+        explicit Moves (std::vector<Move> m) : moves (std::move (m)) {}
+        static void set (juce::RangedAudioParameter& p, float v) { if (! juce::exactlyEqual (p.getValue(), v)) p.setValueNotifyingHost (v); }
+        bool perform() override { for (const auto& m : moves) set (*m.param, m.to); return true; }
+        bool undo() override    { for (const auto& m : moves) set (*m.param, m.from); return true; }
+        juce::UndoableAction* createCoalescedAction (juce::UndoableAction* next) override
+        {
+            const auto* later = dynamic_cast<Moves*> (next);
+            if (later == nullptr) return nullptr;
+            auto all = std::make_unique<Moves> (moves);
+            for (const auto& m : later->moves)
+            {
+                const auto it = std::find_if (all->moves.begin(), all->moves.end(), [&m] (const Move& o) { return o.param == m.param; });
+                if (it != all->moves.end()) it->to = m.to;
+                else                        all->moves.push_back (m);
+            }
+            return all.release();
+        }
+    };
+    auto& param = *params[(size_t) index];
+    if (starts) beforeGesture[(size_t) index] = param.getValue();
+    else if (const float before = beforeGesture[(size_t) index]; ! juce::exactlyEqual (before, param.getValue()))
+        undoManager.perform (new Moves ({ Moves::Move { &param, before, param.getValue() } }));
+}
+
+/** Comes on the thread that moves the parameter. What neither a preset nor a controller moves is automation. */
+void MigueloProcessor::parameterValueChanged (int index, float position)
+{
+    if (! presets.isApplying() && ! midiMap.isFlushing()) automated[(size_t) index].store (juce::jlimit (0.0f, 1.0f, position));
+}
+
+void MigueloProcessor::setValue (int index, float realValue)
+{
+    auto& param = getParam (index);
+    param.beginChangeGesture();
+    param.setValueNotifyingHost (valueToNormalised (paramInfo (index), realValue));
+    param.endChangeGesture();
+}
+
+void MigueloProcessor::setPitchBendFromGui (float bipolar)
+{
+    guiPitchBend.store (juce::jlimit (-1.0f, 1.0f, bipolar));
+    guiPitchBendDirty.store (true);
+}
+
+void MigueloProcessor::setModWheelFromGui (float value01)
+{
+    guiModWheel.store (juce::jlimit (0.0f, 1.0f, value01));
+    guiModWheelDirty.store (true);
+}
+
+//==============================================================================
+void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
+{
+    engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
+    readParameters();
+    engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
+}
+
+void MigueloProcessor::releaseResources() {}
+
+void MigueloProcessor::reset()
+{
+    resetPending = true; // some hosts call this from another thread while the audio runs: the next block does it
+}
+
+bool MigueloProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    return layouts.getMainInputChannelSet().isDisabled()
+        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+double MigueloProcessor::getTailLengthSeconds() const
+{
+    return engine.tailSeconds();
+}
+
+//==============================================================================
+// Programs are the presets in the bank of the current one, up to 128. But the LV2 bundle lists them in a file that is written
+// when the plugin is built, and hosts of Audio Units keep the names they read at first: there they are always the factory's.
+// MIDI program changes choose from the current bank in any case.
+bool MigueloProcessor::hasFixedPrograms() const
+{
+    return wrapperType == wrapperType_LV2 || wrapperType == wrapperType_AudioUnit || wrapperType == wrapperType_AudioUnitv3;
+}
+
+int MigueloProcessor::getNumPrograms()
+{
+    // VST3 hosts read this number only once
+    if (wrapperType == wrapperType_VST3) return PresetManager::kNumPrograms;
+    const int n = hasFixedPrograms() ? (int) PresetLibrary::getFactoryPresets().size() : presets.getNumPrograms();
+    return juce::jlimit (1, PresetManager::kNumPrograms, n);
+}
+
+int MigueloProcessor::getCurrentProgram()
+{
+    // The user's own sounds are not in an Audio Unit's list: the number after it goes with their name. Apple's base class ignores those below zero.
+    if (wrapperType == wrapperType_AudioUnit && ! presets.getCurrent().isFactory) return getNumPrograms();
+    return presets.getCurrentProgram();
+}
+
+const juce::String MigueloProcessor::getProgramName (int program)
+{
+    const auto& factory = PresetLibrary::getFactoryPresets();
+    const auto name = ! hasFixedPrograms() ? presets.getProgramName (program)
+                    : juce::isPositiveAndBelow (program, (int) factory.size()) ? factory[(size_t) program].name : presets.getCurrent().name;
+    return name.isNotEmpty() ? name : juce::String ("-"); // VST3 has 128 of them, and none may be nameless
+}
+
+void MigueloProcessor::setCurrentProgram (int program)
+{
+    midiMap.forgetPendingMoves(); // what was moved before belongs to the sound before
+    wheelSinceProgram.store (-1.0f);
+    pendingProgram.store (hasFixedPrograms() ? program + kFactoryProgram : program);
+    if (! juce::MessageManager::existsAndIsCurrentThread()) // update() will do it
+    {
+        // Where macOS runs an Audio Unit in a process of its own, this is always so, and the host may save the sound at once.
+        // The first signal can still be for an older program. If the message thread is waiting for this one, the sound comes later
+        if (wrapperType == wrapperType_AudioUnit)
+            for (int i = 0; i < 20 && (pendingProgram.load() >= 0 || programIsLoading.load()); ++i) programLoaded.wait (10);
+        return;
+    }
+    loadPendingProgram();
+    reportedLoads.store (presets.getLoadCount()); // the host knows
+}
+
+/** Message thread. False if there was none. */
+bool MigueloProcessor::loadPendingProgram()
+{
+    if (pendingProgram.load() < 0) return false;
+    programIsLoading.store (true); // first this: an export looks at both, and one of them must say that the sound is still to come
+    const int program = pendingProgram.exchange (-1); // before it is loaded, so that the next one is not lost if it arrives meanwhile
+    if (program >= kFactoryProgram) presets.loadFactoryPreset (program - kFactoryProgram);
+    else                            presets.loadProgram (program);
+    if (const float wheel = wheelSinceProgram.load(); wheel >= 0.0f) setModWheelFromGui (wheel); // it came after the program change
+    programIsLoading.store (false);
+    return true;
+}
+
+void MigueloProcessor::putNextSound() noexcept
+{
+    // Automation goes on, and in the end the sound is loaded. What the parameters say does not count: the program before
+    // this one may still be moving them
+    for (size_t i = 0; i < values.size(); ++i)
+        if (paramInfo ((int) i).inPreset)
+        {
+            if (const float position = automated[i].load(); position >= 0.0f) nextSound[i] = params[i]->convertFrom0to1 (position);
+            snapshot[i] = nextSound[i];
+        }
+}
+
+/** Takes over what the parameters say now. Only those that have moved are converted. */
+void MigueloProcessor::readParameters() noexcept
+{
+    for (size_t i = 0; i < params.size(); ++i)
+        if (const float position = params[i]->getValue(); ! juce::exactlyEqual (position, positions[i]))
+        {
+            positions[i] = position;
+            values[i] = params[i]->convertFrom0to1 (position);
+        }
+    snapshot = values;
+}
+
+void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
+{
+    if (m.isNoteOn())                engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
+    else if (m.isNoteOff())          engine.noteOff (m.getNoteNumber());
+    else if (m.isPitchWheel())       engine.pitchBend (juce::jlimit (-1.0f, 1.0f, (float) (m.getPitchWheelValue() - 8192) / 8191.0f));
+    else if (m.isChannelPressure())  engine.aftertouch ((float) m.getChannelPressureValue() / 127.0f);
+    else if (m.isAftertouch())       engine.aftertouch ((float) m.getAfterTouchValue() / 127.0f);
+    else if (m.isProgramChange())
+    {
+        const int program = m.getProgramChangeNumber();
+        if (isNonRealtime()) // an export is faster than the timer
+        {
+            std::optional<float> wheel;
+            if (presets.getProgramValues (program, nextSound, wheel))
+            {
+                for (auto& position : automated) position.store (-1.0f);
+                putNextSound();
+                engine.setParams (snapshot.data());
+                const bool wasMoved = playsNextSound ? nextSoundMovesWheel : presets.hasMovedWheel(); // see PresetManager::placeWheel()
+                if (wheel.has_value() || wasMoved) engine.modWheel (wheel.value_or (0.0f));
+                nextSoundMovesWheel = wheel.has_value();
+                playsNextSound = true;
+            }
+            else if (playsNextSound) return; // there is no such program, and the one before must still be loaded
+        }
+        midiMap.forgetPendingMoves(); // those that come from now on are for the new sound
+        wheelSinceProgram.store (-1.0f);
+        pendingProgram.store (program);
+    }
+    else if (m.isAllNotesOff())      engine.allNotesOff();
+    else if (m.isAllSoundOff())      engine.allSoundOff();
+    else if (m.isResetAllControllers())
+    {
+        // Hosts send this when they stop. The wheel stays: its position can be part of the preset.
+        engine.pitchBend (0.0f);
+        engine.aftertouch (0.0f);
+        engine.expression (1.0f);
+        engine.sustainPedal (false);
+    }
+    else if (m.isController())
+    {
+        const int cc = m.getControllerNumber();
+        const float value = (float) m.getControllerValue() / 127.0f;
+
+        // Fixed performance controllers. Everything else goes through the user's CC map.
+        if (cc == 1)
+        {
+            engine.modWheel (value);
+            wheelSinceProgram.store (value);
+        }
+        else if (cc == 11)  engine.expression (value);
+        else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);
+
+        if (midiMap.handleController (cc, m.getControllerValue(), snapshot.data()) >= 0) engine.setParams (snapshot.data());
+    }
+}
+
+void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    const juce::ScopedNoDenormals noDenormals;
+    const auto startTicks = juce::Time::getHighResolutionTicks();
+    const int numSamples = buffer.getNumSamples();
+
+    for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
+        buffer.clear (ch, 0, numSamples);
+
+    if (resetPending.exchange (false)) engine.reset();
+    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true); // merges the on-screen keyboard
+
+    const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
+    if (pendingProgram.load() < 0 && ! programIsLoading.load()) playsNextSound = false; // the parameters have followed
+    readParameters();
+    if (playsNextSound) putNextSound();
+    midiMap.apply (moves, snapshot.data());
+    engine.setParams (snapshot.data(), numSamples);
+
+    Transport t;
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+        {
+            // Without a position there is nothing to lock to, so the synth keeps its own time
+            t.bpm = pos->getBpm().orFallback (120.0);
+            t.playing = pos->getIsPlaying() && pos->getPpqPosition().hasValue();
+            t.ppq = pos->getPpqPosition().orFallback (0.0);
+        }
+    engine.setTransport (t);
+
+    if (guiPitchBendDirty.exchange (false)) engine.pitchBend (guiPitchBend.load());
+    if (! playsNextSound && guiModWheelDirty.exchange (false)) engine.modWheel (guiModWheel.load()); // until then it may be for an older sound
+
+    float* left = buffer.getNumChannels() > 0 ? buffer.getWritePointer (0) : nullptr;
+    float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : left;
+
+    int pos = 0;
+    for (const auto metadata : midi)
+    {
+        const int eventPos = juce::jlimit (pos, numSamples, metadata.samplePosition);
+        if (eventPos > pos && left != nullptr)
+        {
+            engine.process (left + pos, right + pos, eventPos - pos);
+            pos = eventPos;
+        }
+        handleMidi (metadata.getMessage());
+    }
+    if (left != nullptr && pos < numSamples)
+        engine.process (left + pos, right + pos, numSamples - pos);
+
+    midi.clear();
+
+   #if JUCE_LINUX || JUCE_BSD
+    // Some VST3 hosts have a run loop only for the window. Once that is closed, JUCE's timers stand still:
+    // then what the controllers have moved reaches the parameters from here
+    if (wrapperType == wrapperType_VST3 && (int) (juce::Time::getMillisecondCounter() - lastUpdate.load()) > 500)
+    {
+        for (size_t i = 0; i < params.size(); ++i)
+            if (! juce::exactlyEqual (snapshot[i], values[i])) params[i]->setValueNotifyingHost (params[i]->convertTo0to1 (snapshot[i]));
+        midiMap.forgetPendingMoves();
+    }
+   #endif
+
+    if (numSamples > 0 && getSampleRate() > 0.0)
+    {
+        const double used = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - startTicks);
+        const float load = (float) (used * getSampleRate() / numSamples);
+        auto& smoothed = engine.telemetry().cpuLoad;
+        smoothed.store (smoothed.load (std::memory_order_relaxed) * 0.95f + load * 0.05f, std::memory_order_relaxed);
+    }
+}
+
+//==============================================================================
+void MigueloProcessor::update()
+{
+    lastUpdate.store (juce::Time::getMillisecondCounter());
+    if (forgetHistory.exchange (false)) undoManager.clearUndoHistory();
+    const bool wasPending = loadPendingProgram();
+    // A controller sends many small moves: they are one step to undo until it rests for a second
+    const auto moves = midiMap.getPendingMoves();
+    if (std::any_of (moves.begin(), moves.end(), [] (int value) { return value >= 0; }))
+        if (const auto now = juce::Time::getMillisecondCounter(); now - std::exchange (lastMidiMove, now) > 1000) undoManager.beginNewTransaction();
+    if (pendingProgram.load() < 0) midiMap.flushToParameters (moves, params); // those after a program change wait until it is loaded
+    presets.update();
+
+    if (const int names = presets.getNamesVersion(); std::exchange (reportedNames, names) != names)
+        vst3Programs.setNames (presets.getProgramNames());
+    if (const int loads = presets.getLoadCount(); reportedLoads.exchange (loads) != loads)
+        updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    if (wasPending) programLoaded.signal();
+}
+
+//==============================================================================
+void MigueloProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    juce::ValueTree root ("MigueloState");
+    root.setProperty ("version", 1, nullptr);
+    root.setProperty ("scale", editorScale.load(), nullptr);
+    if (editorScaleRefused.load()) root.setProperty ("scaleRefused", true, nullptr);
+    root.setProperty ("modWheel", getModWheel(), nullptr);
+    root.appendChild (apvts.copyState(), nullptr);
+    root.appendChild (presets.toState(), nullptr);
+
+    if (const auto xml = root.createXml())
+        copyXmlToBinary (*xml, dest);
+}
+
+void MigueloProcessor::setStateInformation (const void* data, int size)
+{
+    // JUCE trusts that the text behind its header is correct UTF-8, but damaged sessions may hold anything
+    constexpr int header = 8;
+    if (size <= header || ! juce::CharPointer_UTF8::isValidString (static_cast<const char*> (data) + header, size - header)) return;
+
+    const auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr) return;
+
+    const auto root = juce::ValueTree::fromXml (*xml);
+    if (! root.hasType ("MigueloState")) return;
+
+    editorScale.store (juce::jlimit (0.0f, 3.0f, (float) root.getProperty ("scale", 0.0f)));
+    editorScaleRefused.store (root.getProperty ("scaleRefused", false));
+    setModWheelFromGui (root.getProperty ("modWheel", 0.0f));
+
+    midiMap.forgetPendingMoves();
+    pendingProgram.store (-1);
+    if (const auto state = root.getChildWithName (apvts.state.getType()); state.isValid())
+        apvts.replaceState (state.createCopy());
+    presets.fromState (root.getChildWithName ("Preset"));
+    if (wrapperType == wrapperType_AudioUnit) reportedLoads.store (presets.getLoadCount()); // the host knows the name, perhaps one that the user gave the sound there
+    if (juce::MessageManager::existsAndIsCurrentThread()) undoManager.clearUndoHistory();
+    else                                                  forgetHistory.store (true); // it belongs to the message thread: update() will do it
+}
+
+juce::AudioProcessorEditor* MigueloProcessor::createEditor()
+{
+    return new MigueloEditor (*this);
+}
+
+} // namespace miguelo
+
+//==============================================================================
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new miguelo::MigueloProcessor (miguelo::PresetLibrary::getStartPreset());
+}

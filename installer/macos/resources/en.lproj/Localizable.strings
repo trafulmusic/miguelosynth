@@ -1,0 +1,11 @@
+"Miguelo Synth" = "Miguelo Synth";
+"VST3" = "VST3";
+"Audio Unit" = "Audio Unit";
+"CLAP" = "CLAP";
+"LV2" = "LV2";
+"Standalone app" = "Standalone app";
+"For Cubase, Ableton Live, FL Studio, Bitwig Studio, REAPER and most other hosts." = "For Cubase, Ableton Live, FL Studio, Bitwig Studio, REAPER and most other hosts.";
+"For Logic Pro, GarageBand and MainStage." = "For Logic Pro, GarageBand and MainStage.";
+"For Bitwig Studio, REAPER and other hosts that speak CLAP." = "For Bitwig Studio, REAPER and other hosts that speak CLAP.";
+"For Ardour, REAPER and other hosts that speak LV2." = "For Ardour, REAPER and other hosts that speak LV2.";
+"Miguelo on his own, no other music software needed." = "Miguelo on his own, no other music software needed.";

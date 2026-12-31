@@ -1,0 +1,55 @@
+MIGUELO SYNTH
+Copyright (c) 2026 Traful
+https://traful.store
+
+
+ENGLISH  (español más abajo)
+
+Miguelo Synth is free software. You may use it in any music, also to sell, and that music is yours.
+You may also copy it, change it and hand it out under the terms of the GNU Affero General Public
+License, version 3, which is in "LICENCE.txt". In short: whoever hands it out, changed or not, keeps
+these notices, hands out the source code too and gives everybody else the same freedom.
+
+It comes without any warranty, not even the implied ones of merchantability or fitness for a
+particular purpose.
+
+Section 7 of the licence allows additional terms. These apply to everything that Traful made: the
+code, the factory sounds, the drawings and Miguelo himself.
+
+  - The credit stays: every copy and every changed version keeps the copyright notices, and the line
+    "Created by Traful" in the About window.
+  - A changed version says clearly that it was changed and by whom. It does not pass for the original
+    or for the work of Traful.
+  - The licence gives no rights to the names and logos of Traful and Miguelo Synth as trademarks.
+
+The source code is at https://github.com/trafulmusic/miguelosynth
+
+JUCE, the VST3 SDK and the other components inside it are used under their own licences: see
+"Third-party licences.txt", which comes with every package. JUCE offers two, and here it is used under
+the GNU Affero General Public License, version 3.
+
+
+ESPAÑOL
+
+Miguelo Synth es software libre. Se puede usar en cualquier música, también para vender, y esa música
+es de quien la hace. También se puede copiar, modificar y repartir según la Licencia Pública General
+Affero de GNU, versión 3, que está en "LICENCE.txt". En resumen: quien lo reparte, con cambios o sin
+ellos, conserva estos avisos, entrega también el código fuente y da a los demás la misma libertad.
+
+Se entrega sin ninguna garantía, ni siquiera las implícitas de comerciabilidad o de idoneidad para un
+fin determinado.
+
+La sección 7 de la licencia permite condiciones adicionales. Estas valen para todo lo que hizo Traful:
+el código, los sonidos de fábrica, los dibujos y el propio Miguelo.
+
+  - El crédito se queda: todas las copias y versiones modificadas conservan los avisos de copyright y
+    la línea "Created by Traful" de la ventana About.
+  - Una versión modificada dice claramente que lo es y quién la cambió. No se hace pasar por la
+    original ni por obra de Traful.
+  - La licencia no da derechos sobre los nombres y logotipos de Traful y Miguelo Synth como marcas.
+
+El código fuente está en https://github.com/trafulmusic/miguelosynth
+
+JUCE, el SDK de VST3 y los demás componentes que contiene se usan bajo sus propias licencias: ver
+"Third-party licences.txt", que viene en todos los paquetes. JUCE ofrece dos, y aquí se usa bajo la
+Licencia Pública General Affero de GNU, versión 3.

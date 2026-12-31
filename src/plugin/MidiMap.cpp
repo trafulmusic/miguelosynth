@@ -1,0 +1,238 @@
+// Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
+
+#include "MidiMap.h"
+
+#include "PresetLibrary.h"
+#include "TextFile.h"
+
+namespace miguelo
+{
+namespace
+{
+struct Twins { int free, synced, sync; bool opposed; };
+
+/** Arpeggiator: controllers go from slow to fast, as in the list of note lengths, though the time in milliseconds grows. */
+constexpr Twins kTwins[]
+{
+    { lfoParam (0, LfoRate), lfoParam (0, LfoDivision), lfoParam (0, LfoSync), false },
+    { lfoParam (1, LfoRate), lfoParam (1, LfoDivision), lfoParam (1, LfoSync), false },
+    { phaserParam (PhsRate), phaserParam (PhsDivision), phaserParam (PhsSync), false },
+    { delayParam (DlyMsL),   delayParam (DlyDivL),      delayParam (DlySync),  false },
+    { delayParam (DlyMsR),   delayParam (DlyDivR),      delayParam (DlySync),  false },
+    { arpParam (ArpTimeMs),  arpParam (ArpDivision),    arpParam (ArpSync),    true }
+};
+
+int representative (int param)
+{
+    for (const auto& t : kTwins)
+        if (param == t.synced) return t.free;
+    return param;
+}
+
+std::array<int, 128> factoryAssignment()
+{
+    std::array<int, 128> found;
+    found.fill (-1);
+    for (int i = 0; i < kNumParams; ++i)
+        if (const int cc = paramInfo (i).defaultCC; cc >= 0) found[(size_t) cc] = representative (i);
+    return found;
+}
+
+struct Target { int param = -1; float position = 0.0f; };
+
+/** What a controller at a position from 0 to 127 means while the Sync switches are as they are. */
+template <typename IsOn>
+Target findTarget (const MidiAssignment& assignment, int cc, int value, const IsOn& isOn)
+{
+    Target target { assignment.getParam (cc), (float) value / 127.0f };
+    if (target.param < 0) return target;
+
+    const auto& info = paramInfo (target.param);
+    if (cc == info.defaultCC) target.position = info.controllerStart + (1.0f - info.controllerStart) * target.position;
+    for (const auto& t : kTwins)
+        if (target.param == t.free)
+        {
+            if (isOn (t.sync)) target.param = t.synced;
+            else if (t.opposed) target.position = 1.0f - target.position;
+            break;
+        }
+    return target;
+}
+
+juce::File assignmentFile()
+{
+    return PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
+}
+} // namespace
+
+//==============================================================================
+MidiAssignment::MidiAssignment() { load(); }
+
+int MidiAssignment::getCc (int param) const
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (getParam (cc) == representative (param)) return cc;
+    return -1;
+}
+
+void MidiAssignment::remove (int param)
+{
+    for (auto& p : params)
+        if (p.load() == representative (param)) p.store (-1);
+}
+
+void MidiAssignment::assign (int param, int cc)
+{
+    if (cc < 0 || cc > 127 || param < 0 || param >= kNumParams) return;
+    load();
+    remove (param);
+    params[(size_t) cc].store (representative (param));
+    save();
+}
+
+void MidiAssignment::clear (int param)
+{
+    load();
+    remove (param);
+    save();
+}
+
+void MidiAssignment::reset()
+{
+    isUnsaved = ! assignmentFile().deleteFile(); // no file = factory assignment
+    use (factoryAssignment());
+}
+
+void MidiAssignment::load()
+{
+    if (isUnsaved) return; // the file is older than what counts here
+    auto found = factoryAssignment();
+    const auto json = juce::JSON::parse (assignmentFile());
+    if (const auto* map = json.getProperty ("cc", {}).getDynamicObject())
+    {
+        found.fill (-1);
+        for (const auto& entry : map->getProperties())
+        {
+            const int cc = entry.name.toString().getIntValue();
+            const int param = findParam (entry.value.toString().toStdString());
+            if (cc >= 0 && cc < 128 && param >= 0) found[(size_t) cc] = representative (param);
+        }
+    }
+    use (found);
+}
+
+void MidiAssignment::use (const std::array<int, 128>& found)
+{
+    for (size_t cc = 0; cc < found.size(); ++cc) params[cc].store (found[cc]);
+}
+
+void MidiAssignment::save()
+{
+    auto map = std::make_unique<juce::DynamicObject>();
+    for (int cc = 0; cc < 128; ++cc)
+        if (const int param = getParam (cc); param >= 0)
+            map->setProperty (juce::String (cc), juce::String (paramInfo (param).id));
+
+    auto root = std::make_unique<juce::DynamicObject>();
+    root->setProperty ("format", "miguelo-midi-map");
+    root->setProperty ("cc", juce::var (map.release()));
+    isUnsaved = writeTextFile (assignmentFile(), juce::JSON::toString (juce::var (root.release()))).failed(); // then it counts until the host is closed
+}
+
+//==============================================================================
+MidiMap::MidiMap()
+{
+    forgetPendingMoves();
+    assignment->load(); // another process may have changed it since the first instance
+}
+
+int MidiMap::handleController (int cc, int value, float* values) noexcept
+{
+    if (cc < 0 || cc > 127) return -1;
+    if (learning.load (std::memory_order_acquire))
+    {
+        learnedCc.store (cc, std::memory_order_release);
+        return -1;
+    }
+
+    const auto target = findTarget (*assignment, cc, value, [values] (int sync) { return values[sync] >= 0.5f; });
+    if (target.param < 0) return -1;
+    values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
+    moveNumber = (moveNumber + 128) & 0x3fffffff;
+    pending[(size_t) cc].store (moveNumber | juce::jlimit (0, 127, value), std::memory_order_release);
+    return target.param;
+}
+
+MidiMap::Moves MidiMap::getPendingMoves() const noexcept
+{
+    Moves moves;
+    for (size_t cc = 0; cc < moves.size(); ++cc) moves[cc] = pending[cc].load (std::memory_order_acquire);
+    return moves;
+}
+
+void MidiMap::apply (const Moves& moves, float* values) const noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (const int move = moves[(size_t) cc]; move >= 0)
+            if (const auto target = findTarget (*assignment, cc, move & 127, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
+                values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
+}
+
+void MidiMap::forgetPendingMoves() noexcept
+{
+    for (auto& p : pending) p.store (-1, std::memory_order_release);
+}
+
+void MidiMap::startLearning()
+{
+    learnedCc.store (-1);
+    learnParam = -1;
+    learning.store (true, std::memory_order_release);
+}
+
+void MidiMap::cancelLearning()
+{
+    learning.store (false, std::memory_order_release);
+    learnParam = -1;
+}
+
+void MidiMap::controlTouched (int paramIndex)
+{
+    if (isLearning() && paramInfo (paramIndex).automatable)
+        learnParam = paramIndex;
+}
+
+void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::RangedAudioParameter*, (size_t) kNumParams>& params)
+{
+    if (isLearning())
+    {
+        const int cc = learnedCc.load (std::memory_order_acquire);
+        if (cc >= 0 && learnParam >= 0)
+        {
+            const int param = learnParam;
+            cancelLearning();
+            assign (param, cc);
+        }
+        return;
+    }
+
+    flushing.store (juce::Thread::getCurrentThreadId());
+    for (int cc = 0; cc < 128; ++cc)
+    {
+        int move = moves[(size_t) cc];
+        if (move < 0) continue;
+
+        const auto target = findTarget (*assignment, cc, move & 127, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
+        if (target.param >= 0)
+            if (auto* p = params[(size_t) target.param]; std::fabs (p->getValue() - target.position) > 1.0e-4f)
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (target.position);
+                p->endChangeGesture();
+            }
+        pending[(size_t) cc].compare_exchange_strong (move, -1, std::memory_order_acq_rel); // unless it has moved again
+    }
+    flushing.store (nullptr);
+}
+
+} // namespace miguelo
