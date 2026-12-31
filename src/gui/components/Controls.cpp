@@ -262,12 +262,13 @@ void ParamControl::addModulation (juce::PopupMenu& menu, ModDest dest)
 
     for (const auto& c : connectionsTo (dest, values))
     {
+        const auto isThere = [safe, c] { return safe != nullptr && ! changesToRemove (c, safe->context.getValues()).empty(); }; // another preset may come meanwhile
         juce::PopupMenu one;
-        one.addItem ("Change the amount...", [safe, c]
+        one.addItem ("Change the amount...", [safe, c, isThere]
         {
-            if (safe == nullptr) return;
+            if (! isThere()) return;
             for (auto* other : safe->context.controls)
-                if (other->getParamIndex() == c.amountParam) { other->typeValue (safe); return; }
+                if (other->getParamIndex() == c.amountParam) { other->typeValue (safe, isThere); return; }
         });
         one.addItem ("Remove", [safe, c] { if (safe) safe->removeConnection (c); });
         menu.addSubMenu (juce::String (describe (c)), one);
@@ -287,7 +288,7 @@ void ParamControl::removeConnection (const ModConnection& c)
 
 void ParamControl::showMenu() { makeMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent)); }
 
-void ParamControl::typeValue (juce::Component* over)
+void ParamControl::typeValue (juce::Component* over, std::function<bool()> isWanted)
 {
     auto* top = context.menuParent; // so that the field is as big as everything else
     if (top == nullptr) return;
@@ -304,12 +305,12 @@ void ParamControl::typeValue (juce::Component* over)
     valueEditor->selectAll();
 
     // The editor cannot delete itself inside its own callback
-    auto close = [safe = juce::Component::SafePointer<ParamControl> (this)] (bool apply)
+    auto close = [safe = juce::Component::SafePointer<ParamControl> (this), isWanted] (bool apply)
     {
-        juce::MessageManager::callAsync ([safe, apply]
+        juce::MessageManager::callAsync ([safe, isWanted, apply]
         {
             if (safe == nullptr || safe->valueEditor == nullptr) return;
-            if (apply) safe->setValueAsGesture (textToValue (safe->getInfo(), safe->valueEditor->getText().toStdString()));
+            if (apply && (isWanted == nullptr || isWanted())) safe->setValueAsGesture (textToValue (safe->getInfo(), safe->valueEditor->getText().toStdString()));
             safe->valueEditor.reset();
         });
     };

@@ -65,8 +65,8 @@ public:
     void showLock (bool);
     /** What the right mouse button offers. */
     juce::PopupMenu makeMenu();
-    /** Opens a field for a value, over the control itself or over another one. */
-    void typeValue (juce::Component* over = nullptr);
+    /** Opens a field for a value, over the control itself or over another one. In the end the value counts only if it is still wanted. */
+    void typeValue (juce::Component* over = nullptr, std::function<bool()> isWanted = {});
 
     /** What modulation adds, as shares of the control's whole way: the least, the most, and what it is right now if a note is there to hear it. */
     struct Modulation { float low = 0.0f, high = 0.0f, now = 0.0f; bool isHeard = false; };

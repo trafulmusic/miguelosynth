@@ -677,15 +677,39 @@ TEST_CASE ("editor: the menu of a control connects what the mouse can, and chang
     CHECK (! isTicked (subMenu (volume.makeMenu(), "Modulate Volume AB (all oscillators) with"), "Key Track"));
 
     const auto entry = juce::String (describe (connections()[0]));
-    CHECK (choose (subMenu (volume.makeMenu(), entry), "Change the amount..."));
-    juce::TextEditor* field = nullptr;
-    forEach<juce::TextEditor> (*editor, [&] (juce::TextEditor& t) { if (t.getTitle().contains ("Amount")) field = &t; });
+    const auto findField = [&editor]
+    {
+        juce::TextEditor* found = nullptr;
+        forEach<juce::TextEditor> (*editor, [&] (juce::TextEditor& t) { if (t.getTitle().contains ("Amount")) found = &t; });
+        return found;
+    };
+    const auto menu = subMenu (volume.makeMenu(), entry);
+    const int destParam = connections()[0].destParam;
+    synth.setValue (destParam, (float) ModDest::PitchA); // another preset comes while it is open
+    CHECK (choose (menu, "Change the amount...") && findField() == nullptr);
+    synth.setValue (destParam, (float) ModDest::VolumeA);
+    CHECK (choose (menu, "Change the amount..."));
+    auto* field = findField();
     REQUIRE (field != nullptr);
     CHECK (editor->getLocalArea (field, field->getLocalBounds()).intersects (editor->getLocalArea (&volume, volume.getLocalBounds()))); // not at the other end of the window
    #if JUCE_LINUX || JUCE_BSD
-    field->setText ("-40");
-    field->onReturnKey(); // takes effect with one of the next messages
-    for (int i = 0; i < 100 && juce::detail::dispatchNextMessageOnSystemQueue (true); ++i) {}
+    const auto type = [&field] (const char* text)
+    {
+        field->setText (text);
+        field->onReturnKey(); // takes effect with one of the next messages
+        for (int i = 0; i < 100 && juce::detail::dispatchNextMessageOnSystemQueue (true); ++i) {}
+    };
+    const auto amount = connections()[0].amount;
+    synth.setValue (destParam, (float) ModDest::PitchA); // or it comes before the new amount
+    type ("77");
+    CHECK (findField() == nullptr);
+    synth.setValue (destParam, (float) ModDest::VolumeA);
+    CHECK (juce::exactlyEqual (connections()[0].amount, amount));
+
+    CHECK (choose (menu, "Change the amount..."));
+    field = findField();
+    REQUIRE (field != nullptr);
+    type ("-40");
     CHECK_NEAR (connections()[0].amount, -40.0f, 1.0e-3f);
     CHECK (! choose (subMenu (volume.makeMenu(), entry), "Remove")); // it has another name now
    #endif
