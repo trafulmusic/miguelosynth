@@ -236,6 +236,13 @@ TEST_CASE ("modulation map: ranges that are easy to work out")
     // One that goes twice as far down turns itself up, upside down and back again, until the gain gets to its limit of 4
     connect (v, lfoParam (1, LfoDest1), ModDest::Lfo2Gain, 100.0f);
     check (ModDest::Lfo2Gain, -8.0, 8.75);
+    for (const float amount : { 100.0f, -100.0f }) // which is as far down as up
+    {
+        v = init();
+        connect (v, lfoParam (0, LfoDest1), ModDest::CutoffA, 100.0f);
+        for (int row = 0; row < 3; ++row) setRow (v, row, (ModSource) ((int) ModSource::Velocity + row), ModDest::Lfo1Gain, amount, ModDest::Lfo1Gain, amount);
+        check (ModDest::CutoffA, -480.0, 480.0);
+    }
 
     // The wheel closes the filter, and brings in an LFO that shakes the gain of the other one. So the filter never opens
     for (const int l : { 0, 1 })
@@ -692,6 +699,8 @@ TEST_CASE ("modulation map: taking connections out")
     CHECK (same (changesToRemove (second, v), { { miscParam (2, MiscSource), 0.0f }, { miscParam (2, MiscDest2), 0.0f }, { miscParam (2, MiscAmount2), 0.0f } }));
     set (v, changesToRemove (second, v));
     CHECK (changesToRemove (second, v).empty());
+    connect (v, lfoParam (1, LfoDest1), ModDest::PanB, 0.0f); // an amount of 0 is right already
+    CHECK (same (changesToRemove (connectionsTo (ModDest::PanB, v).front(), v), { { lfoParam (1, LfoDest1), 0.0f } }));
 
     // Something else has taken its place since the menu was opened
     setRow (v, 2, ModSource::Velocity, ModDest::VolumeB, 30.0f);
