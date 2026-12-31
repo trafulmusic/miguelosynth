@@ -147,7 +147,7 @@ float valueToNormalised (const ParamInfo&, float value);
 
 /** The same as hosts and controllers see it. It differs for lists that have grown: a song holds positions that are spread evenly over
     the entries of the first version, and they have to go on meaning the same. So the entries that came later lie half way between two
-    of those, in their order, though on screen they are at the end. */
+    of those, from the last gap backwards: most lines of automation leave from the first entry, "None", and end long before. */
 float hostToValue (const ParamInfo&, float position);
 float valueToHost (const ParamInfo&, float value);
 

@@ -17,8 +17,9 @@ namespace miguelo
 namespace
 {
 
-/** How many steps a list has for the host. What a list has gained lies between its first entries (see valueToHost()), so it takes twice as
-    many. But an Audio Unit tells the host the product of position and steps, and LV2 lists the numbers themselves: both have to stay whole. */
+/** How many steps a list has for the host. What a list has gained lies between the entries it had at first (see valueToHost()), so it takes
+    twice as many. But an Audio Unit tells the host the product of position and steps, and LV2 lists the numbers themselves: both have to
+    stay whole. */
 int numStepsOf (const ParamInfo& p, juce::AudioProcessor::WrapperType format)
 {
     const bool isAudioUnit = format == juce::AudioProcessor::wrapperType_AudioUnit || format == juce::AudioProcessor::wrapperType_AudioUnitv3;

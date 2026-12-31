@@ -127,7 +127,8 @@ TEST_CASE ("params: a list that has grown means the same to hosts and controller
             CHECK (hostToValue (p, valueToHost (p, (float) i)) == (float) i);
             CHECK (i >= before || valueToHost (p, (float) i) == (float) i / (float) steps);
         }
-        // What a controller sends means what it did, and so does nearly all that a line of automation passes on its way
+        // What a controller sends means what it did, and so does nearly all that a line of automation passes on its way. One that starts
+        // at the first entry gets far before it meets a new one
         int others = 0, passed = 0;
         for (const int bits : { 7, 8 })
             for (int c = 0; c < 1 << bits; ++c)
@@ -136,10 +137,10 @@ TEST_CASE ("params: a list that has grown means the same to hosts and controller
             if (const float n = (float) k / 100000.0f, value = hostToValue (p, n); value != std::round (n * (float) steps))
             {
                 ++passed;
-                CHECK (value >= (float) before);
+                CHECK (value >= (float) before && n * (float) steps > (float) (steps - (now - before)));
             }
         CHECK (others == 0);
-        CHECK (passed > 0 && passed < 50);
+        CHECK (passed > 0 && passed < 25);
         CHECK (hostToValue (p, NAN) == 0.0f);
 
         // A host may keep the position of a new one with 14 bits, or as a text

@@ -522,11 +522,11 @@ float hostToValue (const ParamInfo& p, float position)
 {
     if (p.firstChoices == 0) return normalisedToValue (p, position);
 
-    // Wide enough for a position with 14 bits or four decimals, and too narrow for a controller with its 7 or 8 bits to hit it by accident
-    constexpr float tolerance = 1.0f / 512.0f;
+    // Just wide enough for a position with 14 bits or four decimals: a line of automation that passes here should not hit it by accident
+    constexpr float tolerance = 1.0f / 1024.0f;
     const float last = (float) p.firstChoices - 1.0f; // of the first version
     const float x = std::isfinite (position) ? std::clamp (position, 0.0f, 1.0f) * last : 0.0f, below = std::floor (x);
-    const float added = last + 1.0f + below;
+    const float added = 2.0f * last - below;
     return std::fabs (x - below - 0.5f) < tolerance && added <= p.max ? added : std::round (x);
 }
 
@@ -535,7 +535,7 @@ float valueToHost (const ParamInfo& p, float value)
     if (p.firstChoices == 0) return valueToNormalised (p, value);
 
     const float last = (float) p.firstChoices - 1.0f, entry = sanitiseValue (p, value);
-    return (entry <= last ? entry : entry - last - 0.5f) / last;
+    return (entry <= last ? entry : 2.0f * last + 0.5f - entry) / last;
 }
 
 std::string valueToText (const ParamInfo& p, float v)
