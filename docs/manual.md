@@ -261,7 +261,8 @@ El número de cada preset es su lugar en el banco, y el que usan los cambios de 
 Con el clic derecho, *Lock* deja un control como está mientras se prueban otros sonidos: al cargar un preset, pegarlo o usar
 *Init*, *Revert* o *Randomise*, conserva su valor. *Lock all of…* hace lo mismo con el módulo entero (*Voice* son *Poly*,
 *Porta*, *Bend*, *Tune* y *Mono*). Sirve, por ejemplo, para llevar un arpegio de preset en preset, o para que *Randomise* cambie
-todo menos los osciladores.
+todo menos los osciladores. Un tiempo se bloquea junto con su *Sync*, y una envolvente de volumen, junto con *Link*, porque de
+ellos depende qué se oye.
 
 Lo bloqueado lleva un candado y se puede seguir moviendo, también con el botón **P** de su módulo; esos cambios no encienden el
 asterisco. El candado de la barra superior muestra la lista y lo libera, de a uno o todo junto. *Undo* y *A/B* no hacen caso:

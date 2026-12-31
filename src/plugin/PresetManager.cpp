@@ -25,10 +25,10 @@ bool sameValue (const ParamInfo& p, float a, float b)
     return std::fabs (valueToNormalised (p, a) - valueToNormalised (p, b)) < 1.0e-3f;
 }
 
-bool samePatch (const PresetManager::Values& a, const PresetManager::Values& b, const ParamLocks* ignored = nullptr)
+bool samePatch (const PresetManager::Values& a, const PresetManager::Values& b)
 {
     for (int i = 0; i < kNumParams; ++i)
-        if (paramInfo (i).inPreset && ! sameValue (paramInfo (i), a[(size_t) i], b[(size_t) i]) && (ignored == nullptr || ! ignored->isLocked (i))) return false;
+        if (paramInfo (i).inPreset && ! sameValue (paramInfo (i), a[(size_t) i], b[(size_t) i])) return false;
     return true;
 }
 
@@ -240,7 +240,7 @@ void PresetManager::use (PresetInfo p, bool isListed, const juce::String& undoNa
     };
 
     auto values = p.values;
-    for (const auto& [param, value] : getLockedValues()) values[(size_t) param] = value;
+    locks.keep (captureCurrent().data(), values.data());
     apply (values, undoName);
     undoManager.perform (new Change (*this, { getCurrent(), listed }, { std::move (p), isListed }));
     undoManager.beginNewTransaction(); // what a switch or a controller changes from now on is another step
@@ -609,7 +609,9 @@ void PresetManager::update()
     const auto current = captureCurrent();
     {
         const juce::ScopedLock sl (lock);
-        const bool differs = ! samePatch (current, loaded.values, &locks);
+        auto wouldBe = loaded.values; // if it were loaded again
+        locks.keep (current.data(), wouldBe.data());
+        const bool differs = ! samePatch (current, wouldBe);
         if (std::exchange (modified, differs) == differs) return;
     }
     sendChangeMessage();

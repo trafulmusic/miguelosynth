@@ -28,6 +28,25 @@ void ParamLocks::set (int param, bool shouldBeLocked) noexcept
         const bool isNeeded = std::any_of (std::begin (kSyncedTimes), std::end (kSyncedTimes), [&] (const SyncedTime& other) { return other.sync == t.sync && isLocked (other.free); });
         if (shouldBeLocked || ! isNeeded) put (t.sync);
     }
+
+    constexpr int firstAmp = ampEnvParam (0, 0), endOfAmps = ampEnvParam (kNumParts, 0);
+    if (param == kAmpLinkParam && ! shouldBeLocked)
+        for (int i = firstAmp; i < endOfAmps; ++i) put (i);
+    if (param >= firstAmp && param < endOfAmps)
+    {
+        bool isNeeded = false;
+        for (int i = firstAmp; i < endOfAmps; ++i) isNeeded = isNeeded || isLocked (i);
+        if (shouldBeLocked || ! isNeeded) put (kAmpLinkParam);
+    }
+}
+
+void ParamLocks::keep (const float* now, float* sound) const noexcept
+{
+    // Where the lock keeps the two parts apart, part B of a linked sound still plays what it would play there
+    if (isLocked (kAmpLinkParam) && now[kAmpLinkParam] < 0.5f)
+        for (int i = ampEnvParam (1, 0); i < ampEnvParam (1, kAmpStride); ++i) sound[i] = sound[sourceOf (i, sound)];
+    for (int i = 0; i < kNumParams; ++i)
+        if (isLocked (i)) sound[i] = now[i];
 }
 
 void ParamLocks::clear() noexcept

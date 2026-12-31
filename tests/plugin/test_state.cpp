@@ -162,6 +162,26 @@ TEST_CASE ("plugin: a time is locked together with its Sync switch, or a preset 
     CHECK (locks.count() == 1);
 }
 
+TEST_CASE ("plugin: the amp envelopes are locked together with Link, which decides what part B plays")
+{
+    for (int i = ampEnvParam (0, 0); i < ampEnvParam (kNumParts, 0); ++i)
+    {
+        ParamLocks locks;
+        locks.set (i, true);
+        CHECK (locks.count() == 2 && locks.isLocked (i) && locks.isLocked (kAmpLinkParam));
+        locks.set (i, false);
+        CHECK (locks.count() == 0);
+    }
+    ParamLocks locks;
+    locks.set (ampEnvParam (0, AmpAttack), true);
+    locks.set (ampEnvParam (1, AmpDecay), true);
+    CHECK (locks.count() == 3);
+    locks.set (ampEnvParam (0, AmpAttack), false);
+    CHECK (locks.count() == 2 && locks.isLocked (kAmpLinkParam));
+    locks.set (kAmpLinkParam, false);
+    CHECK (locks.count() == 0);
+}
+
 TEST_CASE ("plugin: the host hears of what a song has to remember besides the parameters")
 {
     struct Host final : juce::AudioProcessorListener

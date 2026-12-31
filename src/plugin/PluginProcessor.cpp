@@ -316,8 +316,7 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
             std::optional<float> wheel;
             if (presets.getProgramValues (program, nextSound, wheel))
             {
-                for (size_t i = 0; i < nextSound.size(); ++i)
-                    if (presets.getLocks().isLocked ((int) i)) nextSound[i] = snapshot[i];
+                presets.getLocks().keep (snapshot.data(), nextSound.data());
                 for (auto& position : automated) position.store (-1.0f);
                 putNextSound();
                 engine.setParams (snapshot.data());

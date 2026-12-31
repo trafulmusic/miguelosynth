@@ -265,7 +265,8 @@ The number of each preset is its place in the bank, and the one that MIDI progra
 With a right click, *Lock* leaves a control as it is while you try other sounds: when you load a preset, paste one or use
 *Init*, *Revert* or *Randomise*, it keeps its value. *Lock all of…* does the same with the whole module (*Voice* stands for
 *Poly*, *Porta*, *Bend*, *Tune* and *Mono*). That is how you take an arpeggio from preset to preset, for example, or let
-*Randomise* change everything except the oscillators.
+*Randomise* change everything except the oscillators. A time is locked together with its *Sync*, and an amp envelope together
+with *Link*, because what you hear depends on them.
 
 Whatever is locked wears a padlock, and you can still move it, also with the **P** button of its module; that does not bring up
 the asterisk. The padlock in the top bar shows the list, and unlocks them one by one or all together. *Undo* and *A/B* take no

@@ -395,6 +395,78 @@ TEST_CASE ("presets: locked parameters keep their value whatever sound comes")
     CHECK_NEAR (m.getPreset (indexOf (m, "Two")).values[(size_t) volume], 45.0f, 1.0e-3f);
 }
 
+TEST_CASE ("presets: a locked amp envelope is what one hears, whether the next sound links the two or not")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 512);
+    auto& m = synth.getPresets();
+    const int attackA = ampEnvParam (0, AmpAttack), releaseA = ampEnvParam (0, AmpRelease), attackB = ampEnvParam (1, AmpAttack), releaseB = ampEnvParam (1, AmpRelease);
+    const auto are = [&] (std::initializer_list<std::pair<int, float>> values)
+    {
+        return std::all_of (values.begin(), values.end(), [&] (const auto& v) { return std::fabs (synth.getValue (v.first) - v.second) < 0.01f * v.second + 1.0e-3f; });
+    };
+    synth.setValue (oscParam (0, OscVoices), 0.0f); // only part B sounds
+    synth.setValue (oscParam (2, OscVoices), 1.0f);
+    CHECK (m.saveUserPreset ("Apart", "Pad", {}, {}, "Set", false).wasOk());
+    synth.setValue (kAmpLinkParam, 1.0f);
+    synth.setValue (attackA, 900.0f);
+    synth.setValue (releaseA, 3000.0f);
+    synth.setValue (attackB, 5.0f); // nobody hears it
+    CHECK (m.saveUserPreset ("Linked", "Pad", {}, {}, "Set", false).wasOk());
+
+    // Part B has one of its own, and keeps it
+    m.initPatch();
+    synth.setValue (attackB, 60.0f);
+    m.setLocked (sectionOf (attackB, false).params, true);
+    m.load (indexOf (m, "Linked"));
+    m.update();
+    CHECK (are ({ { kAmpLinkParam, 0.0f }, { attackA, 900.0f }, { attackB, 60.0f } }) && ! m.isModified());
+    m.setLocked ({ kAmpLinkParam }, false);
+    CHECK (m.getLocks().count() == 0);
+
+    // Only part A has a locked one: part B plays what it plays in that sound
+    m.initPatch();
+    synth.setValue (releaseA, 70.0f);
+    m.setLocked ({ releaseA }, true);
+    m.load (indexOf (m, "Linked"));
+    m.update();
+    CHECK (are ({ { kAmpLinkParam, 0.0f }, { attackA, 900.0f }, { releaseA, 70.0f }, { attackB, 900.0f }, { releaseB, 3000.0f } }) && ! m.isModified());
+
+    // An export does the same before the parameters have followed
+    synth.setNonRealtime (true);
+    const auto levelAfter = [&] (int program)
+    {
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::programChange (1, program), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 1);
+        for (int i = 0; i < 4; ++i) { synth.processBlock (audio, midi); midi.clear(); }
+        const float level = audio.getMagnitude (0, 512);
+        synth.reset();
+        return level;
+    };
+    const float fast = levelAfter (0), slow = levelAfter (1); // after 40 ms
+    CHECK (fast > 0.05f && slow < 0.2f * fast);
+    synth.update();
+    CHECK (m.getCurrent().name == "Linked" && are ({ { attackB, 900.0f }, { releaseA, 70.0f } }));
+    synth.setNonRealtime (false);
+
+    // Without the lock it is not that preset any more, and Revert brings back all of it
+    m.setLocked ({ releaseA }, false);
+    m.update();
+    CHECK (m.isModified());
+    m.revert();
+    CHECK (are ({ { kAmpLinkParam, 1.0f }, { attackA, 900.0f }, { releaseA, 3000.0f }, { attackB, 5.0f } }));
+
+    // While they are linked, a lock counts for both parts
+    synth.setValue (releaseA, 4000.0f);
+    m.setLocked ({ releaseA }, true);
+    m.load (indexOf (m, "Apart"));
+    m.update();
+    CHECK (are ({ { kAmpLinkParam, 1.0f }, { releaseA, 4000.0f } }) && ! m.isModified());
+}
+
 TEST_CASE ("presets: a locked parameter that keeps its value does not get into the automation of the host")
 {
     struct Host final : juce::AudioProcessorListener

@@ -174,9 +174,12 @@ juce::PopupMenu HeaderBar::makeLocksMenu()
     auto& processor = context.processor;
     const auto& locks = processor.getPresets().getLocks();
     const auto isLocked = [&locks] (int i) { return locks.isLocked (i); };
-    // A time that follows the tempo has three of them, but shows only one
+    // A time that follows the tempo has three of them, but shows only one. The amp envelopes stand for their Link as well
     const auto isShown = [&] (int i)
     {
+        if (i == kAmpLinkParam)
+            for (int amp = ampEnvParam (0, 0); amp < ampEnvParam (kNumParts, 0); ++amp)
+                if (isLocked (amp)) return false;
         return std::none_of (std::begin (kSyncedTimes), std::end (kSyncedTimes), [&] (const SyncedTime& t)
         {
             return i == (processor.getValue (t.sync) >= 0.5f ? t.free : t.synced) || (i == t.sync && isLocked (t.free));

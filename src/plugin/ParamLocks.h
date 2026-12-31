@@ -19,9 +19,11 @@ public:
     bool isLocked (int param) const noexcept { return locked[(size_t) param].load (std::memory_order_relaxed); }
     int count() const noexcept;
     /** A time that can follow the tempo is locked together with its Sync switch, for that decides which of its two values counts.
-        What is not part of a preset stays as it is anyway, and has no lock. */
+        So are the amp envelopes with their Link. What is not part of a preset stays as it is anyway, and has no lock. */
     void set (int param, bool shouldBeLocked) noexcept;
     void clear() noexcept;
+    /** Puts what is locked into a sound that is going to take the place of the one of now. Both are the values of all parameters. */
+    void keep (const float* now, float* sound) const noexcept;
 
     /** Ids and spaces, for the session. */
     juce::String toText() const;
