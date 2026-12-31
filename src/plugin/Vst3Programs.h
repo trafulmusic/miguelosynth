@@ -20,12 +20,17 @@ public:
     void setNames (const juce::StringArray&);
 
     void setIComponentHandler (Steinberg::FUnknown* h) override { handler = h; }
-   #if JUCE_VST3_PARAMETER_POINTS // without cmake/patch-juce.cmake there is only the last point of a block, through the parameter
-    void parameterPoint (int index, int time, float position) override { automation.add (index, time, position, false); }
-   #endif
+    /** Without cmake/patch-juce.cmake nobody calls this, and there is only the last point of a block, through the parameter. */
+    void parameterPoint (int index, int time, float position)
+       #if JUCE_VST3_PARAMETER_POINTS
+        override
+       #endif
+    {
+        automation.add (index, time, position, false);
+    }
 
 private:
-    [[maybe_unused]] HostAutomation& automation;
+    HostAutomation& automation;
     Steinberg::FUnknown* handler = nullptr; // the wrapper keeps it alive
     juce::StringArray names;
 };
