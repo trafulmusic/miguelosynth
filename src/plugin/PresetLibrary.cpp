@@ -278,7 +278,7 @@ bool PresetLibrary::canImport (const juce::String& path)
 
 juce::Result PresetLibrary::readFile (const juce::File& file, PresetList& dest, bool& isBank)
 {
-    if (! file.existsAsFile()) return juce::Result::fail ("There is no file " + file.getFullPathName());
+    if (! file.existsAsFile()) return juce::Result::fail ("There is no file " + file.getFileName());
     if (file.getSize() > kMaxFileSize) return juce::Result::fail (file.getFileName() + " is too big for a preset file.");
     if (file.hasFileExtension ("fxp;fxb")) return readSylenthFile (file, dest, isBank);
 
@@ -427,7 +427,7 @@ namespace
 juce::Result discard (const juce::File& file)
 {
     const bool isTest = juce::File::isAbsolutePath (juce::SystemStats::getEnvironmentVariable ("MIGUELO_USER_DIR", {})); // nobody wants to find those files in the Trash
-    return (! isTest && file.moveToTrash()) || file.deleteFile() ? juce::Result::ok() : juce::Result::fail ("Could not delete " + file.getFullPathName());
+    return (! isTest && file.moveToTrash()) || file.deleteFile() ? juce::Result::ok() : juce::Result::fail ("Could not delete " + file.getFileName());
 }
 
 /** What a bank file holds, with the names that the list shows. */
@@ -541,7 +541,7 @@ juce::Result PresetLibrary::rename (PresetInfo& preset, const juce::String& name
             if (! p.isFactory && p.bank == preset.bank && p.name == name) return juce::Result::fail ("A preset called \"" + name + "\" already exists.");
 
         const auto json = juce::JSON::parse (preset.file);
-        if (json.getDynamicObject() == nullptr) return juce::Result::fail ("Could not read " + preset.file.getFullPathName());
+        if (json.getDynamicObject() == nullptr) return juce::Result::fail ("Could not read " + preset.file.getFileName());
         json.getDynamicObject()->setProperty ("name", name);
         const auto before = preset.file;
         result = writeTextFile (preset.file, toText (json));

@@ -24,7 +24,7 @@ inline juce::Result writeTextFile (const juce::File& wanted, const juce::String&
     }
     // The stream does not tell about every failure, the size does
     if (! isWritten || temporary.getFile().getSize() != (juce::int64) size || ! temporary.overwriteTargetFileWithTemporary())
-        return juce::Result::fail ("Could not write " + file.getFullPathName() + ". Is the disk full?");
+        return juce::Result::fail ("Could not write " + file.getFileName() + ". Is the disk full?"); // with its path, the window would cut this off
     return juce::Result::ok();
 }
 
@@ -46,7 +46,7 @@ inline juce::Result readJsonFile (const juce::File& wanted, juce::var& json)
         const auto aside = file.getSiblingFile (file.getFileNameWithoutExtension() + " (damaged)" + file.getFileExtension()).getNonexistentSibling();
         if (data.isEmpty() || file.moveFileTo (aside)) return juce::Result::ok();
     }
-    return juce::Result::fail ("Could not read " + file.getFileName() + ". Is another program using it?"); // with its path, the window would cut this off
+    return juce::Result::fail ("Could not read " + file.getFileName() + ". Is another program using it?");
 }
 
 } // namespace miguelo
