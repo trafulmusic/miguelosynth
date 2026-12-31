@@ -47,6 +47,7 @@ private:
     juce::Path getOutline (const Target&) const;
     juce::Path getCable() const;
     void repaintTargets();
+    bool updateOffers();
     void repaintFlash();
 
     GuiContext& context;
@@ -55,6 +56,7 @@ private:
     std::vector<Target> targets;
     PatchSettings patch;
     Drag drag;
+    std::vector<int> offers; // during a drag: the ModOffer::Kind for every target, -1 for what is out of view
     struct { ParamControl* control = nullptr; float remaining = 0.0f; } flash; // where the amount of a new connection is
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ModulationLayer)

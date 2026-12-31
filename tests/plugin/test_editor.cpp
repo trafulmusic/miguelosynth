@@ -614,20 +614,20 @@ TEST_CASE ("editor: a knob is drawn again only when its modulation has moved")
     CHECK (moving > 40);
 }
 
-TEST_CASE ("editor: the light of a new connection goes out when there is another one")
+TEST_CASE ("editor: lights go out in time, those of a new connection and those of a drag")
 {
     struct Recorder : juce::CachedComponentImage
     {
         explicit Recorder (juce::RectangleList<int>& a) : areas (a) {}
         void paint (juce::Graphics&) override {}
-        bool invalidateAll() override { return true; }
+        bool invalidateAll() override { return invalidate ({ 10000, 10000 }); }
         bool invalidate (const juce::Rectangle<int>& area) override { areas.add (area); return true; }
         void releaseResources() override {}
         juce::RectangleList<int>& areas;
     };
     MigueloProcessor synth;
+    juce::RectangleList<int> repainted; // before the window, which draws itself until the end
     const Window editor (synth);
-    juce::RectangleList<int> repainted;
     ModulationLayer* layer = nullptr;
     forEach<ModulationLayer> (*editor, [&] (ModulationLayer& l) { layer = &l; });
     layer->setCachedComponentImage (new Recorder (repainted));
@@ -643,6 +643,23 @@ TEST_CASE ("editor: the light of a new connection goes out when there is another
     repainted.clear();
     editor->advance (0.1f);
     CHECK (isRepainted (lfoParam (1, LfoAmount1)) && ! isRepainted (lfoParam (0, LfoAmount1)));
+
+    // Another preset may come in the middle of a drag, and leave no place in the matrix
+    TitleDrag drag (*editor, lfoParam (0, LfoGain));
+    drag.to (control (*editor, oscParam (0, OscVolume)));
+    editor->advance (0.1f);
+    repainted.clear();
+    editor->advance (0.1f);
+    CHECK (! isRepainted (filterParam (0, FltCutoff)));
+    synth.setValue (lfoParam (0, LfoDest2), (float) ModDest::PanB);
+    for (int i = 0; i < kNumMiscSlots; ++i)
+    {
+        synth.setValue (miscParam (i, MiscSource), (float) ModSource::Aftertouch);
+        for (const int d : { MiscDest1, MiscDest2 }) synth.setValue (miscParam (i, d), (float) ModDest::PanB);
+    }
+    editor->advance (0.1f);
+    CHECK (isRepainted (filterParam (0, FltCutoff)));
+    drag.letGo();
 }
 
 TEST_CASE ("editor: the menu of a control connects what the mouse can, and changes and removes it")

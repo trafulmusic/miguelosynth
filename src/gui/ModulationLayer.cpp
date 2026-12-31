@@ -64,6 +64,7 @@ void ModulationLayer::advance (const ParamValues& values, const Telemetry& telem
         // A host does not tell the window about its keys, and the mouse may stand still
         drag.toBothParts = juce::ComponentPeer::getCurrentModifiersRealtime().isShiftDown();
         aim();
+        if (updateOffers()) repaint();
     }
     if (flash.remaining > 0.0f)
     {
@@ -122,7 +123,7 @@ void ModulationLayer::sourceDragged (ModSource source, const juce::MouseEvent& e
     const auto dest = getChosen();
     const int page = drag.target != nullptr ? drag.target->page : -1;
     drag = {};
-    repaintTargets();
+    repaint(); // also where something has gone out of view since
     if (page >= 0) fx.showPage (page);
     if (dest != ModDest::None) connect (source, dest);
     else say ({}, 0.0f);
@@ -190,6 +191,15 @@ void ModulationLayer::repaintTargets()
 {
     for (const auto& t : targets)
         if (isInView (*t.component)) repaint (getLocalArea (t.component, t.component->getLocalBounds()).expanded (4));
+}
+
+/** Another preset may come in the middle of a drag, with less room in the matrix, or with a box where there was a knob. */
+bool ModulationLayer::updateOffers()
+{
+    const auto values = context.getValues();
+    std::vector<int> now;
+    for (const auto& t : targets) now.push_back (isInView (*t.component) ? (int) offerConnection (drag.source, t.dest, values).kind : -1);
+    return std::exchange (offers, now) != now;
 }
 
 void ModulationLayer::repaintFlash()
