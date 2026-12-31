@@ -1036,6 +1036,22 @@ TEST_CASE ("editor: every preset in the list has a star, also for screen readers
     CHECK (left == 0);
 }
 
+TEST_CASE ("editor: a bank that is called like one of the fixed ones can be told apart")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    for (const auto* bank : { "Favourites", "Monday" }) CHECK (synth.getPresets().saveUserPreset ("Mine", "Bass", {}, {}, bank, false).wasOk());
+    const Window window (synth);
+    const Browser browser (window);
+    juce::StringArray names;
+    for (int i = 0; i < browser.banks->getNumItems(); ++i) names.add (browser.banks->getItemText (i));
+    CHECK (names.joinIntoString (", ") == "All banks, Favourites, Factory, My presets, Favourites (bank), Monday");
+    browser.show ("Favourites (bank)");
+    CHECK (browser.getNumRows() == 1 && browser.getRow (0) == "Mine");
+    browser.show ("Favourites");
+    CHECK (browser.getNumRows() == 0);
+}
+
 TEST_CASE ("editor: among the favourites, a sound that loses its star stays until the list is another one")
 {
     const CleanFolder clean;

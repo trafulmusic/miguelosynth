@@ -347,7 +347,12 @@ void PresetBrowser::refresh()
     if (std::exchange (banks, found) != found)
     {
         bankSelector.clear (juce::dontSendNotification);
-        for (const auto& b : banks) bankSelector.addItem (b.name, bankSelector.getNumItems() + 1);
+        for (const auto& b : banks)
+        {
+            // Nothing stops the user from giving a bank one of the names above it
+            const bool isTaken = b.kind == Bank::Named && std::any_of (banks.begin(), banks.end(), [&b] (const Bank& other) { return other.kind != Bank::Named && other.name.equalsIgnoreCase (b.name); });
+            bankSelector.addItem (isTaken ? b.name + " (bank)" : b.name, bankSelector.getNumItems() + 1);
+        }
     }
     selectBank (bank);
 }
