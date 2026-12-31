@@ -65,6 +65,10 @@ While a control moves, its name and its value appear at Miguelo's feet. The **C*
 envelopes, arpeggiator and effects copy their settings and paste them into another one of the same kind: from oscillator A1 to
 B2, for example.
 
+In the VST3 and CLAP versions, automation follows the curve of the music program with blocks (buffers) of any size, and a jump
+sounds exactly where it is drawn. The AU and LV2 versions get a single value per block: the smaller the block, the closer they are
+to the curve.
+
 On Linux, a click on the plug-in takes the keyboard away from the music program: click on that before you use its shortcuts.
 
 ## Top bar

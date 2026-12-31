@@ -166,12 +166,17 @@ MidiMap::Moves MidiMap::getPendingMoves() const noexcept
     return moves;
 }
 
-void MidiMap::apply (const Moves& moves, float* values) const noexcept
+std::bitset<(size_t) kNumParams> MidiMap::apply (const Moves& moves, float* values) const noexcept
 {
+    std::bitset<(size_t) kNumParams> moved;
     for (int cc = 0; cc < 128; ++cc)
         if (const int move = moves[(size_t) cc]; move >= 0)
             if (const auto target = findTarget (*assignment, cc, move & 127, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
+            {
                 values[target.param] = hostToValue (paramInfo (target.param), target.position);
+                moved.set ((size_t) target.param);
+            }
+    return moved;
 }
 
 void MidiMap::forgetPendingMoves() noexcept

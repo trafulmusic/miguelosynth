@@ -2,6 +2,7 @@
 // Miguelo Synth — the JUCE AudioProcessor: glue between host, engine, presets and GUI.
 #pragma once
 
+#include "HostAutomation.h"
 #include "MidiMap.h"
 #include "PresetManager.h"
 #include "Vst3Programs.h"
@@ -21,9 +22,9 @@ struct BlockClipboard
     std::vector<float> values;
 };
 
-class MigueloProcessor final : public juce::AudioProcessor,
-                               private juce::Timer,
-                               private juce::AudioProcessorParameter::Listener
+class MigueloProcessor : public juce::AudioProcessor,
+                         private juce::Timer,
+                         private juce::AudioProcessorParameter::Listener
 {
 public:
     /** Starts with one of the factory's presets, or else with the Init patch. */
@@ -94,6 +95,8 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
     juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3Programs; }
+    /** Where the wrappers put the automation of the next block. */
+    HostAutomation& getHostAutomation() { return hostAutomation; }
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -105,6 +108,7 @@ private:
     void parameterGestureChanged (int index, bool starts) override;
     void readParameters() noexcept;
     void handleMidi (const juce::MidiMessage&);
+    void playUntil (int end, float* left, float* right) noexcept;
     void putNextSound() noexcept;
     void tellHostOfNewState();
     bool hasFixedPrograms() const;
@@ -138,7 +142,10 @@ private:
     std::atomic<bool> resetPending { false };
     std::array<float, (size_t) kNumParams> beforeGesture {};
     juce::uint32 lastMidiMove = 0;
-    Vst3Programs vst3Programs;
+    HostAutomation hostAutomation;
+    size_t nextMove = 0; // of those of hostAutomation
+    int playedTo = 0, lastCut = 0; // samples of the block. The cut is one that automation has made
+    Vst3Programs vst3Programs { hostAutomation };
     std::atomic<int> pendingProgram { -1 };
     std::atomic<bool> programIsLoading { false };
     juce::WaitableEvent programLoaded;

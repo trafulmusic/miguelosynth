@@ -235,6 +235,30 @@ if (MIGUELO_BUILD_TESTS)
         target_link_libraries (miguelo_au_tests PRIVATE "-framework AudioToolbox" "-framework Foundation")
         add_test (NAME audio_unit COMMAND miguelo_au_tests "$<TARGET_BUNDLE_DIR:MigueloSynth_AU>")
     endif()
+
+    # The VST3 and the CLAP, too, by their own interfaces
+    if (UNIX AND NOT APPLE)
+        add_executable (miguelo_host_tests tests/host/test_host.cpp)
+        target_include_directories (miguelo_host_tests PRIVATE tests)
+        target_include_directories (miguelo_host_tests SYSTEM PRIVATE $<TARGET_PROPERTY:juce::juce_vst3_headers,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_options (miguelo_host_tests PRIVATE -Wall -Wextra -Wshadow)
+        target_link_libraries (miguelo_host_tests PRIVATE ${CMAKE_DL_LIBS})
+
+        # A copy of JUCE of your own may be without the points of the automation. The downloaded one must have them
+        file (STRINGS "${juce_SOURCE_DIR}/modules/juce_audio_processors_headless/utilities/juce_VST3ClientExtensions.h" MIGUELO_POINTS
+              REGEX "define JUCE_VST3_PARAMETER_POINTS")
+        if (MIGUELO_POINTS OR NOT FETCHCONTENT_SOURCE_DIR_JUCE)
+            add_dependencies (miguelo_host_tests MigueloSynth_VST3)
+            add_test (NAME vst3 COMMAND miguelo_host_tests "$<TARGET_FILE:MigueloSynth_VST3>")
+        else()
+            message (STATUS "This copy of JUCE is not corrected by cmake/patch-juce.cmake: VST3 hosts have one value of automation per block, and there is no test of it")
+        endif()
+        if (MIGUELO_BUILD_CLAP)
+            target_include_directories (miguelo_host_tests SYSTEM PRIVATE $<TARGET_PROPERTY:clap,INTERFACE_INCLUDE_DIRECTORIES>)
+            add_dependencies (miguelo_host_tests MigueloSynth_CLAP)
+            add_test (NAME clap COMMAND miguelo_host_tests "$<TARGET_FILE:MigueloSynth_CLAP>")
+        endif()
+    endif()
 endif()
 
 if (MIGUELO_BUILD_TOOLS)

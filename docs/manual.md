@@ -65,6 +65,10 @@ Mientras se mueve un control, su nombre y su valor aparecen a los pies de Miguel
 filtros, envolventes, arpegiador y efectos copian sus ajustes y los pegan en otro del mismo tipo: por ejemplo, del oscilador A1
 al B2.
 
+En las versiones VST3 y CLAP, la automatización sigue la curva del programa de música con cualquier tamaño de bloque (*buffer*), y
+un salto suena justo donde está dibujado. A las versiones AU y LV2 llega un solo valor por bloque: cuanto más pequeño el bloque,
+más fieles son a la curva.
+
 En Linux, un clic en el plugin le quita el teclado al programa de música: conviene hacer clic en él antes de usar sus atajos.
 
 ## Barra superior

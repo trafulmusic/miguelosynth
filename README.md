@@ -79,10 +79,10 @@ ctest --test-dir build -C Release --output-on-failure
 | --- | --- |
 | `src/engine` | The sound engine, in C++20 without dependencies. `Params.cpp` is the only list of parameters: those of the plug-in, the presets and the MIDI controls all come from it |
 | `src/import` | Reads Sylenth1 presets and translates them into our parameters |
-| `src/plugin` | The JUCE plug-in: state, presets, MIDI |
+| `src/plugin` | The JUCE plug-in: state, presets, MIDI, automation |
 | `src/gui` | The window. Miguelo lives in `src/gui/character`: `SoundFeatures` listens, `MoodEngine` decides and `MigueloPainter` draws |
 | `presets/factory` | The factory presets |
-| `tests` | Tests of the engine (`tests/*.cpp`), the plug-in (`tests/plugin`) and the Audio Unit (`tests/mac`) |
+| `tests` | Tests of the engine (`tests/*.cpp`), the plug-in (`tests/plugin`), its VST3 and CLAP on Linux (`tests/host`) and the Audio Unit (`tests/mac`) |
 | `tools` | `miguelo_render` plays, measures and films presets without opening a music program; `miguelo_shot` and `miguelo_face` take pictures |
 
 ## Licences and trademarks

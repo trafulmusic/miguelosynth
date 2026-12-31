@@ -1,5 +1,6 @@
-# Corrections to the downloaded copy of JUCE 9.0.7, until a release brings them: on updating JUCE, remove this file.
-# All but the last sixteen are JUCE's own, from its develop branch; the numbers are the commits.
+# Corrections to the downloaded copy of JUCE 9.0.7, until a release brings them: on updating JUCE, remove them. Only the last one has to
+# stay: it is no correction but an addition, without which VST3 hosts have one value of automation per block.
+# All but the last seventeen are JUCE's own, from its develop branch; the numbers are the commits.
 # The code around them is that of JUCE, copyright (c) Raw Material Software Limited, under the AGPLv3, and that of Apple's
 # Audio Unit SDK, under the Apache License 2.0.
 # For a copy of your own: cmake -Djuce_SOURCE_DIR=/path/to/JUCE -P cmake/patch-juce.cmake
@@ -391,4 +392,32 @@ correct (juce_gui_basics/native/juce_XWindowSystem_linux.cpp
 
     ModifierKeys::currentModifiers = ModifierKeys::getCurrentModifiers().withoutMouseButtons();
 }
+]])
+
+# Ours: a VST3 host sends automation as points with their times, and JUCE passes on only the last one of a block. Now the plug-in gets
+# them all, see src/plugin/HostAutomation.h.
+correct (juce_audio_processors_headless/utilities/juce_VST3ClientExtensions.h
+[[    virtual void setIHostApplication  (Steinberg::FUnknown*) {}
+]]
+[[    virtual void setIHostApplication  (Steinberg::FUnknown*) {}
+
+    /** Called on the audio thread for every point of the host's automation, in the host's order, before
+        the parameter takes the last one of the block and processBlock() is called.
+    */
+    virtual void parameterPoint (int /*parameterIndex*/, int /*sampleOffset*/, float /*value0to1*/) {}
+    #define JUCE_VST3_PARAMETER_POINTS 1
+]])
+correct (juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+[[                    if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
+                        setValueAndNotifyIfChanged (*param, (float) change->value);
+]]
+[[                    if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
+                    {
+                        if (auto* extensions = pluginInstance->getVST3ClientExtensions())
+                            for (Steinberg::int32 p = 0; p < numPoints; ++p)
+                                if (const auto point = getPointFromQueue (paramQueue, p))
+                                    extensions->parameterPoint (param->getParameterIndex(), point->offsetSamples, (float) point->value);
+
+                        setValueAndNotifyIfChanged (*param, (float) change->value);
+                    }
 ]])

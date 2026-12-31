@@ -9,6 +9,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <bitset>
+
 namespace miguelo
 {
 
@@ -57,7 +59,8 @@ public:
         send the same position again, and that one must not leave together with the one before. */
     using Moves = std::array<int, 128>;
     Moves getPendingMoves() const noexcept;
-    void apply (const Moves&, float* values) const noexcept;
+    /** Returns the parameters that they have put there. */
+    std::bitset<(size_t) kNumParams> apply (const Moves&, float* values) const noexcept;
     void forgetPendingMoves() noexcept;
     /** The same for another sound: it does not touch what is locked, so moves of that still count. */
     void forgetPendingMoves (const ParamLocks&) noexcept;

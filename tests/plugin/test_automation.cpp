@@ -1,0 +1,540 @@
+// Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
+// The automation of VST3 and CLAP hosts, which comes with its times: all that happens after the wrappers. With them it is in tests/host.
+#include "plugin/PluginProcessor.h"
+#include "support/Analysis.h"
+#include "support/MiniTest.h"
+
+using namespace miguelo;
+using namespace analysis;
+
+namespace
+{
+const int volume = oscParam (0, OscVolume);
+
+struct Point { int time; float position; };
+using Points = std::vector<Point>;
+
+juce::MidiBuffer at (int time, const juce::MidiMessage& message)
+{
+    juce::MidiBuffer midi;
+    midi.addEvent (message, time);
+    return midi;
+}
+const auto note = juce::MidiMessage::noteOn (1, 57, 1.0f);
+
+struct Rig
+{
+    MigueloProcessor synth;
+    std::vector<float> sound;
+
+    explicit Rig (bool isExport = false)
+    {
+        synth.setNonRealtime (isExport);
+        synth.setExportUltra (false);
+        synth.prepareToPlay (48000.0, 4096);
+    }
+
+    /** As the wrappers do it: first the points with their times, then the parameter takes the last one. A step is what CLAP hosts send. */
+    void send (int param, const Points& points, bool isStep = false)
+    {
+        for (const auto& p : points) synth.getHostAutomation().add (param, p.time, p.position, isStep);
+        synth.getParam (param).setValueNotifyingHost (points.back().position);
+    }
+
+    void play (int samples, const juce::MidiBuffer& events = {})
+    {
+        juce::AudioBuffer<float> audio (2, samples);
+        auto midi = events;
+        synth.processBlock (audio, midi);
+        sound.insert (sound.end(), audio.getReadPointer (0), audio.getReadPointer (0) + samples);
+    }
+};
+
+/** Two programs in a bank of their own: the volume is at half and at full, where it stays. */
+struct HalfAndFull
+{
+    explicit HalfAndFull (MigueloProcessor& synth)
+    {
+        for (int* program : { &half, &full })
+        {
+            synth.setValue (volume, program == &half ? 50.0f : 100.0f);
+            CHECK (synth.getPresets().saveUserPreset (program == &half ? "Half" : "Full", "Bass", {}, {}, "Automation", true).wasOk());
+            *program = synth.getPresets().getCurrentProgram();
+        }
+    }
+    int half = 0, full = 0;
+};
+} // namespace
+
+TEST_CASE ("automation: without any, the engine gets what it got in version 1.0")
+{
+    // All the values at the start of a block, together with its length, and then the sound in one piece from event to event
+    Rig rig;
+    const auto engine = std::make_unique<Engine>();
+    std::array<float, (size_t) kNumParams> values {};
+    auto read = [&]
+    {
+        for (int i = 0; i < kNumParams; ++i) values[(size_t) i] = rig.synth.getValue (i);
+        return values.data();
+    };
+    engine->prepare (48000.0, 4096);
+    engine->setParams (read());
+    std::vector<float> expected, left (4096), right (4096);
+    Rng rng;
+    for (int block = 0; block < 300; ++block)
+    {
+        const int sizes[] { 1, 16, 37, 64, 441, 512, 1024 }, n = sizes[rng.nextU32() % 7], time = (int) (rng.nextU32() % (uint32_t) n);
+        const bool isOn = rng.nextU32() % 3 > 0;
+        if (block % 3 == 0) rig.synth.setValue (volume, 100.0f * rng.next01()); // somebody turns the knob
+        rig.play (n, at (time, isOn ? note : juce::MidiMessage::noteOff (1, 57)));
+
+        engine->setParams (read(), n);
+        engine->process (left.data(), right.data(), time);
+        if (isOn) engine->noteOn (57, 1.0f);
+        else      engine->noteOff (57);
+        engine->process (left.data() + time, right.data() + time, n - time);
+        expected.insert (expected.end(), left.begin(), left.begin() + n);
+    }
+    CHECK_GT (rms (expected), 0.01);
+    CHECK (rig.sound == expected);
+}
+
+TEST_CASE ("automation: a host that sends one value per block, at its first sample, sounds as in version 1.0")
+{
+    const int moving[] { volume, mixerParam (MixMain), filterParam (0, FltCutoff), ampEnvParam (0, AmpSustain), oscParam (0, OscWave), kAmpLinkParam, delayParam (DlyOn) };
+    for (const bool isExport : { false, true })
+        for (const bool isStep : { false, true })
+        {
+            Rig rig (isExport), old (isExport); // in 1.0 only the parameter had it
+            HalfAndFull programs (rig.synth);
+            programs = HalfAndFull (old.synth);
+            for (auto* r : { &rig, &old }) r->synth.setValue (filterParam (0, FltType), (float) FilterType::LowPass);
+            Rng rng;
+            for (int block = 0; block < 400; ++block)
+            {
+                for (const int param : moving)
+                    if (rng.nextU32() % 8 < (uint32_t) (block / 100) * 2 + 1) // now and then, and later in every block
+                    {
+                        const float position = rng.next01();
+                        rig.send (param, { { 0, position } }, isStep);
+                        old.synth.getParam (param).setValueNotifyingHost (position);
+                    }
+                const int sizes[] { 1, 1, 16, 37, 64, 441, 512, 1024 }, n = sizes[rng.nextU32() % 8], time = (int) (rng.nextU32() % (uint32_t) n);
+                const auto what = rng.nextU32() % 16;
+                const auto midi = at (time, what == 0 ? juce::MidiMessage::programChange (1, rng.nextU32() % 2 == 0 ? programs.half : programs.full)
+                                          : what == 1 ? juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), (int) (rng.nextU32() % 128))
+                                          : what < 5  ? juce::MidiMessage::noteOff (1, 57) : note);
+                const bool isTimer = rng.nextU32() % 8 == 0;
+                for (auto* r : { &rig, &old })
+                {
+                    r->play (n, midi);
+                    if (isTimer) r->synth.update();
+                }
+            }
+            CHECK_GT (rms (rig.sound), 0.001);
+            CHECK (rig.sound == old.sound);
+        }
+}
+
+TEST_CASE ("automation: the curve of the host is followed at every block size")
+{
+    // Up in a line, down, flat, and a jump
+    auto curve = [] (int t)
+    {
+        if (t >= 40000) return 0.9;
+        if (t >= 28800) return std::max (0.4, 0.8 - 0.4 * (t - 28800) / 4800.0);
+        return std::clamp (0.2 + 0.6 * (t - 4800) / 24000.0, 0.2, 0.8);
+    };
+    const int corners[] { 4800, 28800, 33600, 39999, 40000 };
+    // A VST3 host sends the corners and where the curve is at the end of the block, some also at its start. Others send samples of the curve
+    struct Host { const char* name; bool isStep, sendsStart; int every; };
+    const Host hosts[] { { "VST3, last sample", false, false, 0 }, { "VST3, first and last", false, true, 0 }, { "VST3, every 64 samples", false, false, 64 },
+                         { "VST3, every sample", false, false, 1 }, { "CLAP, every 64 samples", true, false, 64 }, { "CLAP, every sample", true, false, 1 } };
+    const std::vector<std::vector<int>> patterns { { 64 }, { 441 }, { 1024 }, { 2048 }, { 1, 1, 1, 37, 200, 16, 333 } };
+    auto play = [&] (const Host* host, const std::vector<int>& blocks)
+    {
+        Rig rig;
+        rig.synth.setValue (oscParam (0, OscWave), (float) Wave::Sine);
+        rig.synth.setValue (volume, host != nullptr ? 20.0f : 100.0f);
+        for (size_t k = 0; rig.sound.size() < 48000; ++k)
+        {
+            const int start = (int) rig.sound.size(), n = std::min (blocks[k % blocks.size()], 48000 - start);
+            Points points;
+            for (int t = 0; host != nullptr && start > 0 && t < n; ++t)
+                if (host->every > 0 ? (start + t) % host->every == 0
+                                    : t == n - 1 || (t == 0 && host->sendsStart) || std::find (std::begin (corners), std::end (corners), start + t) != std::end (corners))
+                    points.push_back ({ t, (float) curve (start + t) });
+            if (! points.empty()) rig.send (volume, points, host->isStep);
+            rig.play (n, start == 0 ? at (0, juce::MidiMessage::noteOn (1, 83, 1.0f)) : juce::MidiBuffer());
+        }
+        return rig.sound;
+    };
+    const auto full = play (nullptr, { 1024 });
+    for (const auto& host : hosts)
+        for (const auto& blocks : patterns)
+        {
+            if (host.every == blocks[0]) continue; // one value per block, at its start: that is as in 1.0
+            const auto x = play (&host, blocks);
+            double worst = 0.0;
+            for (int t = 1024; t < 47000; t += 256)
+                if (t < 40000 || t > 40640) worst = std::max (worst, std::abs (gainAt (x, full, (size_t) t) - curve (t)));
+            const double noise = besideTone (x, 4800 + 2048, 48000.0, 987.8, 40.0);
+            INFO ("%s, blocks of %d%s: %.2f %% away at most, %.0f dB beside the tone", host.name, blocks[0], blocks.size() > 1 ? " and others" : "", 100.0 * worst, noise);
+            CHECK_LT (worst, 0.01); // 12 ms late would be 0.05
+            CHECK_LT (noise, -80.0);
+        }
+}
+
+TEST_CASE ("automation: a jump is heard at its sample")
+{
+    enum { Neighbours, SameSample, Step }; // two points of a VST3 host, or one of a CLAP host
+    for (const int kind : { Neighbours, SameSample, Step })
+        for (const int time : { 1, 15, 16, 17, 700, 1023, 0 })
+        {
+            auto play = [&] (const Points& points, float start)
+            {
+                Rig rig;
+                rig.synth.setValue (volume, 100.0f * start);
+                rig.play (1024, at (0, note));
+                rig.send (volume, { { 1000, start } }, kind == Step);
+                rig.play (1024);
+                rig.send (delayParam (DlyFeedback), { { 1022, 0.9f }, { 1023, 0.1f } }, kind == Step); // the first in the list, though the last in time
+                if (! points.empty()) rig.send (volume, points, kind == Step);
+                rig.play (1024);
+                rig.play (1024);
+                return rig.sound;
+            };
+            const auto full = play ({}, 1.0f), before = play ({}, 0.8f);
+            const auto x = play (kind == Neighbours ? Points { { time - 1, 0.8f }, { time, 0.2f } }
+                                 : kind == SameSample ? Points { { time, 0.8f }, { time, 0.2f } } : Points { { time, 0.2f } }, 0.8f);
+            const int first = firstDifference (x, before, 2048);
+            CHECK (first >= time && first < time + 8); // some of it is the filter of the oversampling
+            CHECK_NEAR (gainAt (x, full, (size_t) (2048 + time + 288)), 0.5, 0.04); // it glides for 12 ms
+            CHECK_NEAR (gainAt (x, full, (size_t) (2048 + time + 704)), 0.2, 0.001);
+        }
+}
+
+TEST_CASE ("automation: a line goes from corner to corner, also after a while and right after a jump")
+{
+    auto play = [] (float start, const Points& points)
+    {
+        Rig rig;
+        rig.synth.setValue (volume, 100.0f * start);
+        rig.play (1024, at (0, note));
+        rig.play (1024); // nothing happens in this block, so the host sends nothing
+        if (! points.empty()) rig.send (volume, points);
+        rig.play (1024);
+        rig.play (1024);
+        return rig.sound;
+    };
+    const auto full = play (1.0f, {}), x = play (0.2f, { { 300, 0.2f }, { 700, 0.8f }, { 701, 0.3f }, { 1001, 0.6f }, { 1023, 0.6f } });
+    for (const int t : { 250, 400, 500, 600, 801, 901, 1500 })
+    {
+        const double line = t < 701 ? std::max (0.2, 0.2 + 0.6 * (t - 300) / 400.0) : std::min (0.6, 0.3 + 0.3 * (t - 701) / 300.0);
+        const double glide = t < 701 ? 0.0 : 0.5 * std::max (0.0, 1.0 - (t - 701) / 576.0);
+        CHECK_NEAR (gainAt (x, full, (size_t) (2048 + t)), line + glide, 0.03);
+    }
+}
+
+TEST_CASE ("automation: points for every sample do not cut the sound into single ones")
+{
+    // A curve goes on from one control block to the next, whatever the others do
+    HostAutomation automation;
+    automation.prepare (576);
+    for (int block = 0; block < 3; ++block)
+    {
+        for (int t = 0; t < 1000; ++t) automation.add (volume, t, (float) (1000 * block + t) / 3000.0f, block % 2 == 0);
+        for (int t = 5; t < 1000; t += 7) automation.add (filterParam (0, FltCutoff), t, (float) (1000 * block + t) / 3000.0f, block % 2 == 0);
+        automation.makeMoves (1000);
+        const auto& moves = automation.getMoves();
+        CHECK (moves.size() > 1000);
+        if (block > 0) CHECK (std::all_of (moves.begin(), moves.end(), [] (const auto& m) { return m.start % kControlBlock == 0 && m.end > m.start; }));
+    }
+
+    // What changes at every sample changes once in a control block: sixteen samples after the first one it is the same wave again
+    Rig rig, once;
+    const int wave = oscParam (0, OscWave);
+    for (auto* r : { &rig, &once }) r->play (1024, at (0, note));
+    Points points;
+    for (int t = 0; t < 1024; ++t) points.push_back ({ t, t % 2 == 0 ? 1.0f : 0.0f });
+    rig.send (wave, points);
+    once.send (wave, { points[0], points[1] });
+    for (auto* r : { &rig, &once }) r->play (1024);
+    CHECK (rig.sound == once.sound);
+}
+
+TEST_CASE ("automation: a controller has the last word until the parameter follows")
+{
+    Rig rig;
+    const int cc = rig.synth.getMidiMap().getCcFor (volume);
+    REQUIRE (cc >= 0);
+    rig.play (1024, at (0, note));
+    rig.send (volume, { { 255, 0.9f }, { 511, 0.8f }, { 1023, 0.6f } });
+    rig.play (1024, at (300, juce::MidiMessage::controllerEvent (1, cc, 0)));
+    CHECK_GT (peak (rig.sound, 1024, 300), 0.05);
+    CHECK_LT (peak (rig.sound, 1324 + 640, 84), 1.0e-6);
+    rig.send (volume, { { 400, 0.7f }, { 1023, 0.8f } });
+    rig.play (1024);
+    CHECK_LT (peak (rig.sound, 2048, 1024), 1.0e-6);
+    rig.synth.update(); // now it does, and the automation counts again
+    rig.send (volume, { { 1023, 0.9f } });
+    rig.play (1024);
+    CHECK_GT (peak (rig.sound, 3072 + 512, 512), 0.05);
+}
+
+TEST_CASE ("automation: a controller does not disturb the curve of another parameter")
+{
+    Rig rig, still;
+    const int cc = rig.synth.getMidiMap().getCcFor (delayParam (DlyFeedback)); // the delay is off
+    REQUIRE (cc >= 0);
+    for (auto* r : { &rig, &still })
+    {
+        r->play (1024, at (0, note));
+        r->send (volume, { { 99, 1.0f }, { 100, 0.6f }, { 1023, 0.1f } });
+        juce::MidiBuffer midi;
+        for (int k = 0; k < 6; ++k) // either is an event at this sample
+            midi.addEvent (r == &rig ? juce::MidiMessage::controllerEvent (1, cc, 10 + k) : juce::MidiMessage::pitchWheel (1, 8192), 50 + 170 * k);
+        r->play (1024, midi);
+        r->play (1024);
+    }
+    CHECK_LT (rms (rig.sound, 2048, 1024), 0.3 * rms (rig.sound, 0, 1024));
+    CHECK (rig.sound == still.sound);
+}
+
+TEST_CASE ("automation: a controller moves what the Sync switch shows at that moment")
+{
+    const int rate = lfoParam (0, LfoRate), division = lfoParam (0, LfoDivision), sync = lfoParam (0, LfoSync);
+    struct Tremolo : Rig
+    {
+        Tremolo()
+        {
+            for (const auto& [param, value] : { std::pair { lfoParam (0, LfoSync), 0.0f }, { lfoParam (0, LfoGain), 100.0f },
+                                                { lfoParam (0, LfoDest1), (float) ModDest::VolumeA }, { lfoParam (0, LfoAmount1), 100.0f } })
+                synth.setValue (param, value);
+            play (1024, at (0, note));
+        }
+    };
+    const Points switchOn { { 799, 0.0f }, { 800, 1.0f } };
+    const auto controller = [&] (int time) { return at (time, juce::MidiMessage::controllerEvent (1, Rig().synth.getMidiMap().getCcFor (rate), 127)); };
+
+    // At the same sample the automation comes first: this one moves the division
+    Tremolo rig, expected;
+    const float before = rig.synth.getValue (rate);
+    for (auto* r : { &rig, &expected }) r->send (sync, switchOn);
+    expected.send (division, { { 800, 1.0f } });
+    rig.play (1024, controller (800));
+    expected.play (1024);
+    for (auto* r : { &rig, &expected }) r->play (1024);
+    CHECK (rig.sound == expected.sound);
+    rig.synth.update();
+    CHECK_NEAR (rig.synth.getValue (rate), before, 0.0f);
+    CHECK_NEAR (rig.synth.getValue (division), paramInfo (division).max, 1.0e-3f);
+
+    // One from the block before, which has not reached the parameter yet, moves the rate until the switch is on
+    Tremolo switched, free;
+    for (auto* r : { &switched, &free }) r->play (1024, controller (1000));
+    switched.send (sync, switchOn);
+    for (auto* r : { &switched, &free }) r->play (1024);
+    const int first = firstDifference (switched.sound, free.sound, 2048);
+    CHECK (first >= 800 && first < 816);
+}
+
+TEST_CASE ("automation: a program change in an export leaves alone what is under way")
+{
+    // The program change comes at sample 400 of the third block, which the host can send in two, and the level is that of the fifth one
+    struct Sound { std::vector<float> samples; double level; };
+    auto play = [] (const Points& before, const Points& points, bool isSplit = false, bool isLocked = false)
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.synth.getPresets().setLocked ({ volume }, isLocked);
+        rig.play (1024, at (0, note));
+        if (! before.empty()) rig.send (volume, before);
+        rig.play (1024);
+        const auto change = juce::MidiMessage::programChange (1, programs.half);
+        if (isSplit)
+        {
+            rig.send (volume, { points[0] });
+            rig.play (400);
+            rig.send (volume, { { points[1].time - 400, points[1].position } });
+            rig.play (624, at (0, change));
+        }
+        else
+        {
+            if (! points.empty()) rig.send (volume, points);
+            rig.play (1024, at (400, change));
+        }
+        rig.play (1024);
+        rig.play (1024);
+        return Sound { rig.sound, rms (rig.sound, 4096, 1024) };
+    };
+    const double half = play ({}, {}).level;
+    CHECK_GT (half, 0.01);
+
+    const auto line = play ({}, { { 1023, 0.0f } }), split = play ({}, { { 399, 1.0f - 400.0f / 1024.0f }, { 1023, 0.0f } }, true);
+    CHECK_LT (line.level, 1.0e-6); // it is on its way down
+    CHECK_LT (largestDifference (line.samples, split.samples), 1.0e-5);
+    CHECK_LT (play ({}, { { 599, 0.5f }, { 600, 0.0f } }).level, 1.0e-6); // this comes later
+    CHECK_NEAR (play ({}, { { 199, 0.0f } }).level, half, 0.01 * half);   // and this is over, so the volume is that of the program
+    CHECK_NEAR (play ({ { 524, 1.0f } }, { { 0, 0.0f }, { 10, 1.0f } }).level, half, 0.01 * half); // the same, though the first one was to take 500 samples
+    CHECK_LT (play ({}, { { 99, 1.0f }, { 100, 0.0f } }, false, true).level, 1.0e-6); // what is locked stays where the automation has put it
+}
+
+TEST_CASE ("automation: the amp envelopes are linked at the sample of the switch")
+{
+    auto play = [] (const Points& points)
+    {
+        Rig rig;
+        rig.synth.setValue (volume, 0.0f); // only part B sounds
+        rig.synth.setValue (oscParam (2, OscVoices), 1.0f);
+        rig.synth.setValue (ampEnvParam (0, AmpSustain), 0.0f);
+        rig.play (1024, at (0, note));
+        rig.play (4096);
+        if (! points.empty()) rig.send (kAmpLinkParam, points);
+        rig.play (1024);
+        return rig.sound;
+    };
+    for (const auto& points : { Points { { 499, 0.0f }, { 500, 1.0f } }, Points { { 500, 1.0f } } }) // a switch knows no lines
+    {
+        const int first = firstDifference (play (points), play ({}), 5120);
+        CHECK (first >= 500 && first < 516);
+    }
+}
+
+#if JUCE_LINUX || JUCE_BSD
+TEST_CASE ("automation: the host does not get it back")
+{
+    struct Ears final : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++changes; }
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        int changes = 0;
+    };
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+    Rig rig;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    juce::Thread::sleep (550); // the timers stand still: now processBlock() tells the host what the controllers have moved
+    Ears host;
+    rig.synth.addListener (&host);
+    Rng rng;
+    for (int block = 0; block < 30; ++block)
+    {
+        for (int i = 0; i < kNumParams; ++i)
+            if (paramInfo (i).automatable) rig.send (i, { { 100, rng.next01() }, { 101, rng.next01() }, { 511, rng.next01() } }, block % 2 == 0);
+        host.changes = 0;
+        rig.play (512);
+        CHECK (host.changes == 0);
+    }
+    rig.synth.removeListener (&host);
+}
+#endif
+
+TEST_CASE ("automation: nothing gets lost in a flush, a block without samples or a bypass")
+{
+    // Between the second block and the third one the host sets another value
+    enum { WithTheNextBlock, Flush, NoSamples };
+    auto play = [] (int how)
+    {
+        Rig rig;
+        rig.play (512, at (0, note));
+        rig.send (volume, { { 511, 0.8f } });
+        rig.play (512);
+        Points points { { 511, 0.6f } };
+        if (how == WithTheNextBlock) points.insert (points.begin(), { 0, 0.1f });
+        else                         rig.send (volume, { { 0, 0.1f } });
+        if (how == NoSamples) rig.play (0);
+        rig.send (volume, points);
+        rig.play (512);
+        rig.play (512);
+        return rig.sound;
+    };
+    const auto expected = play (WithTheNextBlock);
+    CHECK_LT (rms (expected, 1024 + 400, 64), 0.7 * rms (expected, 512, 64));
+    CHECK (play (Flush) == expected);
+    CHECK (play (NoSamples) == expected);
+
+    Rig rig, bypassed;
+    for (auto* r : { &rig, &bypassed })
+    {
+        r->play (512, at (0, note));
+        for (int block = 0; block < 100; ++block)
+        {
+            r->send (volume, { { 511, 1.0f - (float) block / 200.0f } });
+            juce::MidiBuffer none;
+            juce::AudioBuffer<float> audio (2, 512);
+            if (r == &rig) r->synth.processBlock (audio, none);
+            else           r->synth.processBlockBypassed (audio, none);
+        }
+        r->send (volume, { { 511, 0.2f } });
+        r->play (512);
+    }
+    CHECK_GT (rms (rig.sound, 512), 0.01);
+    CHECK (rig.sound == bypassed.sound);
+}
+
+TEST_CASE ("automation: when there are too many points, a block is played as in version 1.0")
+{
+    Rig rig, old;
+    for (auto* r : { &rig, &old })
+    {
+        r->play (4096, at (0, note));
+        Points points;
+        for (int t = 0; t < 4096; ++t) points.push_back ({ t, 1.0f - (float) t / 8192.0f });
+        for (const int param : { volume, mixerParam (MixMain), oscParam (0, OscPan) })
+            if (r == &rig) r->send (param, points);
+            else           r->synth.getParam (param).setValueNotifyingHost (points.back().position);
+        r->play (4096);
+    }
+    CHECK (rig.sound == old.sound);
+    rig.send (volume, { { 2047, 0.5f }, { 2048, 0.0f } }); // the next one has its times again
+    rig.play (4096);
+    CHECK_GT (rms (rig.sound, 8192 + 1024, 1024), 0.01);
+    CHECK_LT (peak (rig.sound, 8192 + 2048 + 640, 1024), 1.0e-6);
+}
+
+TEST_CASE ("automation: nonsense from the host does no harm")
+{
+    const float strange[] { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -3.0f, 7.0f };
+    Rig rig;
+    rig.play (512, at (0, note));
+    Rng rng;
+    for (int block = 0; block < 300; ++block)
+    {
+        const int n = (int) (rng.nextU32() % 600);
+        for (int k = 0; k < 20; ++k)
+        {
+            const int param = (int) (rng.nextU32() % (uint32_t) (kNumParams + 20)) - 10, time = (int) (rng.nextU32() % 2000) - 700;
+            const float position = rng.nextU32() % 4 == 0 ? strange[rng.nextU32() % 5] : rng.next01();
+            rig.synth.getHostAutomation().add (param, time, position, rng.nextU32() % 2 == 0);
+            if (param >= 0 && param < kNumParams) rig.synth.getParam (param).setValueNotifyingHost (position);
+        }
+        rig.play (n, at (n / 2, note));
+    }
+    CHECK (allFinite (rig.sound));
+
+    // Times that go back count as the latest one, and those after the block as its last sample
+    HostAutomation automation;
+    automation.prepare (576);
+    for (const int param : { -1, volume, kNumParams }) // the wrappers have parameters of their own
+        for (const auto& p : Points { { 300, 0.9f }, { 100, 0.1f }, { 900, 0.9f } }) automation.add (param, p.time, p.position, false);
+    automation.makeMoves (512);
+    const auto& moves = automation.getMoves();
+    REQUIRE (moves.size() == 3);
+    CHECK (moves[0].start == 0 && moves[0].end == 301 && moves[1].start == 300 && moves[1].end == 301 && moves[2].start == 301 && moves[2].end == 512);
+}
+
+TEST_CASE ("automation: it starts afresh, and goes on in blocks of a single sample or none")
+{
+    HostAutomation automation;
+    for (const int time : { 511, 0, 511 }) // one value per block, at its last sample or, as in version 1.0, at its first one
+    {
+        automation.prepare (576);
+        for (const int samples : { 512, 1, 1, 1, 0, 512 })
+        {
+            automation.add (volume, std::clamp (time, 0, std::max (0, samples - 1)), 0.5f, false);
+            automation.makeMoves (samples);
+            CHECK (automation.getMoves().size() == (time > 0 && samples > 0 ? 1u : 0u));
+        }
+        automation.add (volume, time, 0.7f, false); // this block is never played
+    }
+}

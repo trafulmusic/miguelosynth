@@ -4,6 +4,14 @@
 
 #include "gui/PluginEditor.h"
 
+#if HAS_CLAP_JUCE_EXTENSIONS
+JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wunused-parameter")
+JUCE_BEGIN_IGNORE_WARNINGS_MSVC (4100 4127 4244)
+#include <clap-juce-extensions/clap-juce-extensions.h>
+JUCE_END_IGNORE_WARNINGS_MSVC
+JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+#endif
+
 namespace miguelo
 {
 namespace
@@ -193,6 +201,7 @@ void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
 {
     engine.forceUltra (isNonRealtime() && isExportUltra());
     engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
+    hostAutomation.prepare (juce::roundToInt (Engine::kGlideSeconds * sampleRate));
     readParameters();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
 }
@@ -301,6 +310,35 @@ void MigueloProcessor::readParameters() noexcept
     snapshot = values;
 }
 
+/** Plays on, and starts the moves of the host's automation on the way: all that are due by then, those of the last sample, too. */
+void MigueloProcessor::playUntil (int end, float* left, float* right) noexcept
+{
+    const auto& moves = hostAutomation.getMoves();
+    for (;;)
+    {
+        for (; nextMove < moves.size(); ++nextMove)
+        {
+            const auto& m = moves[nextMove];
+            if (m.param < 0) continue;
+            const auto k = (size_t) m.param;
+            const float value = params[k]->convertFrom0to1 (m.position); // what the parameter says, to the last bit: see the end of processBlock()
+            const bool isNew = ! juce::exactlyEqual (value, snapshot[k]);
+            if (isNew && m.start > playedTo) break; // a curve that stays where it is does not cut the block
+            automated[k].store (m.position); // a program change in this block has forgotten it
+            if (! isNew) continue;
+            snapshot[k] = value;
+            engine.moveParam (snapshot.data(), m.param, m.end - m.start);
+        }
+        if (playedTo >= end) return;
+
+        // Some hosts send a point for every sample, and pieces that are shorter than a control block would cost too much
+        const int next = nextMove == moves.size() ? end : juce::jmin (end, juce::jmax (moves[nextMove].start, lastCut + kControlBlock));
+        if (next < end) lastCut = next;
+        if (left != nullptr) engine.process (left + playedTo, right + playedTo, next - playedTo);
+        playedTo = next;
+    }
+}
+
 void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
 {
     if (m.isNoteOn())                engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
@@ -318,6 +356,9 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
             {
                 presets.getLocks().keep (snapshot.data(), nextSound.data());
                 for (auto& position : automated) position.store (-1.0f);
+                for (size_t i = 0; i < nextMove; ++i) // but a line that is under way goes on
+                    if (const auto& move = hostAutomation.getMoves()[i]; move.param >= 0)
+                        automated[(size_t) move.param].store (move.end > playedTo ? move.position : -1.0f);
                 putNextSound();
                 engine.setParams (snapshot.data());
                 const bool wasMoved = playsNextSound ? nextSoundMovesWheel : presets.hasMovedWheel(); // see PresetManager::placeWheel()
@@ -355,7 +396,12 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         else if (cc == 11)  engine.expression (value);
         else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);
 
-        if (midiMap.handleController (cc, m.getControllerValue(), snapshot.data()) >= 0) engine.setParams (snapshot.data());
+        if (const int param = midiMap.handleController (cc, m.getControllerValue(), snapshot.data()); param >= 0)
+        {
+            for (auto& move : hostAutomation.getMoves()) // until the parameter follows, the controller has the last word
+                if (move.param == param) move.param = -1;
+            engine.setParams (snapshot.data());
+        }
     }
 }
 
@@ -373,9 +419,14 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
     if (pendingProgram.load() < 0 && ! programIsLoading.load()) playsNextSound = false; // the parameters have followed
+    const auto before = snapshot;
     readParameters();
     if (playsNextSound) putNextSound();
-    midiMap.apply (moves, snapshot.data());
+    hostAutomation.makeMoves (numSamples);
+    for (const auto& m : hostAutomation.getMoves()) snapshot[(size_t) m.param] = before[(size_t) m.param]; // the parameters are at the end of the block already
+    const auto held = midiMap.apply (moves, snapshot.data());
+    for (auto& m : hostAutomation.getMoves())
+        if (held[(size_t) m.param]) m.param = -1;
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 
@@ -396,19 +447,15 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     float* left = buffer.getNumChannels() > 0 ? buffer.getWritePointer (0) : nullptr;
     float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : left;
 
-    int pos = 0;
+    nextMove = 0;
+    playedTo = 0;
+    lastCut = -kControlBlock;
     for (const auto metadata : midi)
     {
-        const int eventPos = juce::jlimit (pos, numSamples, metadata.samplePosition);
-        if (eventPos > pos && left != nullptr)
-        {
-            engine.process (left + pos, right + pos, eventPos - pos);
-            pos = eventPos;
-        }
+        playUntil (juce::jmin (metadata.samplePosition, numSamples), left, right); // automation at the same sample comes first
         handleMidi (metadata.getMessage());
     }
-    if (left != nullptr && pos < numSamples)
-        engine.process (left + pos, right + pos, numSamples - pos);
+    playUntil (numSamples, left, right);
 
     midi.clear();
 
@@ -541,7 +588,26 @@ juce::AudioProcessorEditor* MigueloProcessor::createEditor()
 } // namespace miguelo
 
 //==============================================================================
+#if HAS_CLAP_JUCE_EXTENSIONS
+/** The CLAP wrapper takes the automation of a block before it plays it, too, but it offers it with its times to a class like this one. */
+struct ClapProcessor final : miguelo::MigueloProcessor, clap_juce_extensions::clap_juce_audio_processor_capabilities
+{
+    using MigueloProcessor::MigueloProcessor;
+
+    bool supportsDirectEvent (uint16_t space, uint16_t type) override { return space == CLAP_CORE_EVENT_SPACE_ID && type == CLAP_EVENT_PARAM_VALUE; }
+    void handleDirectEvent (const clap_event_header_t* event, int blockStart) override
+    {
+        const auto* change = reinterpret_cast<const clap_event_param_value*> (event);
+        if (const auto* p = findParameterByParameterId (change->param_id))
+            getHostAutomation().add (p->processorParam->getParameterIndex(), (int) event->time - blockStart, (float) change->value, true);
+        handleParameterChange (change); // what the wrapper does without this class
+    }
+};
+#else
+using ClapProcessor = miguelo::MigueloProcessor;
+#endif
+
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new miguelo::MigueloProcessor (miguelo::PresetLibrary::getStartPreset());
+    return new ClapProcessor (miguelo::PresetLibrary::getStartPreset());
 }
