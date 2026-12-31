@@ -1539,11 +1539,32 @@ TEST_CASE ("presets: the list is copied and announced only when a star has come 
     m.removeChangeListener (&fromManager);
 }
 
+namespace
+{
+/** A chord of three, for more than a second. */
+float peakOf (MigueloProcessor& synth, const PatchValues& values)
+{
+    for (int i = 0; i < kNumParams; ++i)
+        if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (synth.getParam (i).convertTo0to1 (values[(size_t) i]));
+    synth.reset();
+    juce::AudioBuffer<float> audio (2, 512);
+    float peak = 0.0f;
+    for (int block = 0; block < 100; ++block)
+    {
+        juce::MidiBuffer midi;
+        if (block == 0)
+            for (int note : { 48, 55, 60 }) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+        synth.processBlock (audio, midi);
+        peak = std::max (peak, audio.getMagnitude (0, 512));
+    }
+    return peak;
+}
+} // namespace
+
 TEST_CASE ("presets: Randomise makes sound, at a sensible level")
 {
     MigueloProcessor synth;
     synth.prepareToPlay (44100.0, 512);
-    juce::AudioBuffer<float> audio (2, 512);
     Rng rng;
     float quietest = 100.0f, loudest = 0.0f;
     double thinking = 0.0;
@@ -1552,22 +1573,45 @@ TEST_CASE ("presets: Randomise makes sound, at a sensible level")
         const double start = juce::Time::getMillisecondCounterHiRes();
         const auto values = randomPatch (rng);
         thinking += juce::Time::getMillisecondCounterHiRes() - start;
-        for (int i = 0; i < kNumParams; ++i)
-            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (synth.getParam (i).convertTo0to1 (values[(size_t) i]));
-        synth.reset();
-        float peak = 0.0f;
-        for (int block = 0; block < 100; ++block) // more than a second
-        {
-            juce::MidiBuffer midi;
-            if (block == 0)
-                for (int note : { 48, 55, 60 }) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
-            synth.processBlock (audio, midi);
-            peak = std::max (peak, audio.getMagnitude (0, 512));
-        }
+        const float peak = peakOf (synth, values);
         quietest = std::min (quietest, peak);
         loudest = std::max (loudest, peak);
     }
     INFO ("60 random patches, a chord of three: peaks from %.1f to %.1f dBFS, %.0f ms to make one", gainToDb (quietest), gainToDb (loudest), thinking / 60.0);
     CHECK_GT (gainToDb (quietest), -16.0f);
     CHECK_LT (gainToDb (loudest), -1.0f);
+}
+
+TEST_CASE ("presets: Randomise does so around what is locked, too")
+{
+    MigueloProcessor synth;
+    synth.prepareToPlay (44100.0, 512);
+    const int main = mixerParam (MixMain), mixA = mixerParam (MixPartA), mixB = mixerParam (MixPartB);
+    struct Case { const char* what; FixedValues fixed; bool everything; };
+    const Case cases[] { { "Main at 70 %", { { main, 70.0f } }, false },
+                         { "Main at 100 %", { { main, 100.0f } }, false },
+                         { "the whole mixer", { { mixA, 50.0f }, { mixB, 50.0f }, { main, 70.0f } }, false },
+                         { "Osc A1 switched off", { { oscParam (0, OscVoices), 0.0f } }, false },
+                         { "Main at 70 %, really everything else", { { main, 70.0f } }, true } };
+    Rng rng;
+    for (const auto& c : cases)
+    {
+        float quietest = 100.0f, loudest = 0.0f;
+        double thinking = 0.0;
+        for (int round = 0; round < 15; ++round)
+        {
+            const double start = juce::Time::getMillisecondCounterHiRes();
+            PatchValues now {};
+            getDefaultValues (now.data());
+            const auto values = c.everything ? wildPatch (rng, now, c.fixed) : randomPatch (rng, c.fixed);
+            thinking += juce::Time::getMillisecondCounterHiRes() - start;
+            CHECK (std::all_of (c.fixed.begin(), c.fixed.end(), [&] (const auto& f) { return juce::exactlyEqual (values[(size_t) f.first], f.second); }));
+            const float peak = peakOf (synth, values);
+            quietest = std::min (quietest, peak);
+            loudest = std::max (loudest, peak);
+        }
+        INFO ("%s: peaks from %.1f to %.1f dBFS, %.0f ms to make one", c.what, gainToDb (quietest), gainToDb (loudest), thinking / 15.0);
+        if (! c.everything) CHECK_GT (gainToDb (quietest), -20.0f);
+        CHECK_LT (gainToDb (loudest), c.everything ? 3.0f : -1.0f);
+    }
 }
