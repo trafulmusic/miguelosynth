@@ -203,7 +203,7 @@ private:
 class PresetBrowser::Star : public juce::Component
 {
 public:
-    explicit Star (PresetBrowser& b) : browser (b)
+    explicit Star (PresetBrowser& b) : browser (b), button (b.list)
     {
         setInterceptsMouseClicks (false, true);
         addAndMakeVisible (button);
@@ -213,7 +213,6 @@ public:
             browser.setFavourite (browser.context.processor.getPresets().find (preset), ! preset.isFavourite);
         };
         button.onRightClick = [this] { browser.showRowMenu (browser.context.processor.getPresets().find (preset)); };
-        button.addMouseListener (this, false);
     }
 
     void show (const PresetInfo& p, bool isSelected)
@@ -227,14 +226,20 @@ public:
         button.repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override { browser.list.updateContent(); } // from now on it means the one that is here
     void resized() override { button.setBounds (getLocalBounds().removeFromLeft (kStarWidth)); }
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return createIgnoredAccessibilityHandler (*this); }
 
 private:
     struct Button : TinyButton
     {
-        Button() : TinyButton ("Favourite") { setToggleable (true); } // else screen readers do not say whether it is one
+        explicit Button (juce::ListBox& l) : TinyButton ("Favourite"), list (l) { setToggleable (true); } // else screen readers do not say whether it is one
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const SafePointer<Button> self (this);
+            TinyButton::mouseUp (e); // the click, which may take the row away
+            if (self != nullptr) list.updateContent(); // from now on it means the preset that is here
+        }
 
         void paintButton (juce::Graphics& g, bool isOver, bool isDown) override
         {
@@ -247,6 +252,7 @@ private:
             g.strokePath (star, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
         }
 
+        juce::ListBox& list;
         bool isOnBanana = false;
     };
 

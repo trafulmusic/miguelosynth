@@ -1118,6 +1118,17 @@ TEST_CASE ("editor: a star far away from the current preset does not move the li
     presets.load (4);
     browser.update();
     CHECK (browser.getTopRow() <= 4);
+
+    // Opening the browser again does not move it either, unless another preset is there by now
+    browser.list->scrollToEnsureRowIsOnscreen (95);
+    CHECK (browser.getTopRow() > 80);
+    browser.browser->setVisible (false);
+    browser.browser->setVisible (true);
+    CHECK (browser.getTopRow() > 80);
+    browser.browser->setVisible (false);
+    presets.load (5);
+    browser.browser->setVisible (true);
+    CHECK (browser.getTopRow() <= 5);
 }
 
 TEST_CASE ("editor: without any favourites their list says how to get one")
@@ -1253,6 +1264,12 @@ struct Screen
             if (isIdle) juce::Thread::sleep (1);
         }
     }
+    /** The same, for as long as it takes: some machines are slow. */
+    bool comesTrue (const std::function<bool()>& condition) const
+    {
+        for (int i = 0; i < 500 && ! condition(); ++i) rest (10);
+        return condition();
+    }
 
     using Type = juce::MouseInputSource::InputSourceType;
     void send (juce::Component& c, juce::Point<float> place, int buttons, Type type = Type::mouse) const
@@ -1288,8 +1305,7 @@ TEST_CASE ("editor: the mouse on a star changes that star and nothing else")
     const Browser browser (window);
     synth.setValue (oscParam (0, OscVolume), 12.0f);
     presets.update();
-    screen.rest();
-    browser.list->grabKeyboardFocus();
+    CHECK (screen.comesTrue ([&] { browser.list->grabKeyboardFocus(); return browser.list->hasKeyboardFocus (false); }));
     const int steps = synth.getUndoManager().getUndoDescriptions().size();
     const auto inRow = [&] (int row, float x) { return juce::Point<float> (x, (float) browser.list->getRowPosition (row, true).getCentreY()); };
     const auto isAsBefore = [&]
@@ -1316,6 +1332,18 @@ TEST_CASE ("editor: the mouse on a star changes that star and nothing else")
     screen.rest();
     CHECK (! presets.getPreset (8).isFavourite && isAsBefore());
 
+    const auto turnWheel = [&] (float x) // and see how far the list goes
+    {
+        browser.list->getViewport()->setViewPosition (0, 0);
+        screen.send (*browser.list, inRow (4, x), 0);
+        juce::MouseWheelDetails wheel {};
+        wheel.deltaY = -0.25f;
+        window->getPeer()->handleMouseWheel (Screen::Type::mouse, window->getLocalPoint (browser.list, inRow (4, x)), juce::Time::currentTimeMillis(), wheel);
+        return browser.list->getViewport()->getViewPositionY();
+    };
+    CHECK (turnWheel (100.0f) > 0 && turnWheel (15.0f) == turnWheel (100.0f));
+    browser.list->getViewport()->setViewPosition (0, 0);
+
     screen.click (*browser.list, inRow (6, 100.0f));
     CHECK (presets.getCurrentIndex() == 6 && ! presets.getPreset (6).isFavourite);
 }
@@ -1335,22 +1363,25 @@ TEST_CASE ("editor: a click on a star means the preset that was there when the b
     screen.rest();
     const auto rows = [&] { return browser.getRow (0) + ", " + browser.getRow (1) + ", " + browser.getRow (2); };
     const auto place = browser.list->getRowPosition (1, true).getCentre().toFloat().withX (15.0f);
-    CHECK (rows() == "Alpha, Beta, Gamma" && browser.press (juce::KeyPress::F2Key));
-    browser.renamer->setText ("Zeta", false);
+    const auto beginRenaming = [&] (const char* name)
+    {
+        CHECK (browser.press (juce::KeyPress::F2Key));
+        CHECK (screen.comesTrue ([&] { return browser.renamer->hasKeyboardFocus (true); }));
+        browser.renamer->setText (name, false);
+    };
+    CHECK (rows() == "Alpha, Beta, Gamma");
+    beginRenaming ("Zeta");
 
     // The field loses the keyboard, which accepts the name, and Gamma moves up under the mouse
     screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
-    screen.rest();
-    CHECK (rows() == "Beta, Gamma, Zeta");
+    CHECK (screen.comesTrue ([&] { return rows() == "Beta, Gamma, Zeta"; }));
     screen.send (*browser.list, place, 0);
-    screen.rest();
-    CHECK (rows() == "Beta, favourite, Gamma, Zeta");
+    CHECK (screen.comesTrue ([&] { return rows() == "Beta, favourite, Gamma, Zeta"; }));
 
     // The other way round, and the user lets go elsewhere. The next click means what is there now
-    CHECK (browser.press (juce::KeyPress::F2Key));
-    browser.renamer->setText ("Alpha", false);
+    beginRenaming ("Alpha");
     screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
-    screen.rest();
+    CHECK (screen.comesTrue ([&] { return rows() == "Alpha, Beta, favourite, Gamma"; }));
     screen.send (*browser.list, place.withX (200.0f), juce::ModifierKeys::leftButtonModifier);
     screen.send (*browser.list, place.withX (200.0f), 0);
     screen.rest();
@@ -1419,9 +1450,8 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
         CHECK (toChoose.isEmpty() || chosen != nullptr);
         if (chosen != nullptr) chosen->getActions().invoke (juce::AccessibilityActionType::press);
         else                   juce::PopupMenu::dismissAllActiveMenus();
-        for (int i = 0; i < 100 && juce::Component::getCurrentlyModalComponent() != nullptr; ++i) screen.rest(); // it flashes first
+        CHECK (screen.comesTrue ([] { return juce::Component::getCurrentlyModalComponent() == nullptr; })); // it flashes first
         screen.rest();
-        CHECK (juce::Component::getCurrentlyModalComponent() == nullptr);
         return found.joinIntoString (", ");
     };
     const auto rightClick = [&] (int row, float x) { screen.click (*browser.list, { x, (float) browser.list->getRowPosition (row, true).getCentreY() }, juce::ModifierKeys::rightButtonModifier); };
@@ -1431,27 +1461,27 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
     const int top = browser.getTopRow();
     rightClick (95, 100.0f);
     CHECK (items ("Add to favourites") == presets.getPreset (95).name + ", Load, Copy, Add to favourites");
-    CHECK (presets.getPreset (95).isFavourite && browser.getTopRow() == top);
+    CHECK (screen.comesTrue ([&] { return presets.getPreset (95).isFavourite; }) && browser.getTopRow() == top);
     rightClick (94, 15.0f); // on the star itself
     CHECK (items() == presets.getPreset (94).name + ", Load, Copy, Add to favourites");
     CHECK (! presets.getPreset (94).isFavourite && browser.getTopRow() == top);
     rightClick (95, 15.0f);
     CHECK (items ("Remove from favourites") == presets.getPreset (95).name + ", Load, Copy, Remove from favourites");
-    CHECK (! presets.getPreset (95).isFavourite && browser.getTopRow() == top && presets.getCurrentIndex() == 3);
+    CHECK (screen.comesTrue ([&] { return ! presets.getPreset (95).isFavourite; }) && browser.getTopRow() == top && presets.getCurrentIndex() == 3);
 
     // Delete, too, takes them from their list before anything else
     auto& deleteButton = browser.button ("Delete");
     CHECK (! deleteButton.isEnabled());
     const int mine = presets.getNumPresets() - 1;
     for (const int i : { 3, mine }) CHECK (presets.setFavourite (i, true).wasOk());
-    screen.rest();
+    browser.update();
     browser.show ("Favourites");
     CHECK (deleteButton.isEnabled());
     screen.click (deleteButton, { 20.0f, 10.0f });
     CHECK (items ("Remove from favourites") == "Remove from favourites"); // nobody can delete a sound of the factory's
-    CHECK (! presets.getPreset (3).isFavourite && browser.getNumRows() == 2 && ! deleteButton.isEnabled());
+    CHECK (screen.comesTrue ([&] { return ! presets.getPreset (3).isFavourite && ! deleteButton.isEnabled(); }) && browser.getNumRows() == 2);
     presets.load (mine);
-    screen.rest();
+    browser.update();
     screen.click (deleteButton, { 20.0f, 10.0f });
     CHECK (items() == "Remove from favourites, Delete this preset...");
     CHECK (presets.getNumPresets() == mine + 1 && presets.getPreset (mine).isFavourite);
