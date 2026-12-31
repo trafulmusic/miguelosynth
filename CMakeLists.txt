@@ -224,6 +224,9 @@ if (MIGUELO_BUILD_TESTS)
     if (MIGUELO_PLUGIN_TEST_SOURCES)
         miguelo_add_console_app (miguelo_plugin_tests ${MIGUELO_PLUGIN_TEST_SOURCES})
         add_test (NAME plugin COMMAND miguelo_plugin_tests)
+        if (MSVC) # some of them have several synths on the stack, which is 8 MB elsewhere and 1 MB here
+            target_link_options (miguelo_plugin_tests PRIVATE /STACK:8388608)
+        endif()
     endif()
 
     # The Audio Unit, from the point of view of a host
