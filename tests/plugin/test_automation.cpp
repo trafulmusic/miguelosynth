@@ -302,17 +302,18 @@ TEST_CASE ("automation: what jumps in silence is there when the note comes, also
 {
     for (const int blocks : { 0, 1 }) // before that one
     {
-        auto play = [&] (float start)
+        auto play = [&] (const Points& points)
         {
             Rig rig;
             for (int k = 0; k < blocks; ++k) rig.play (1024);
-            rig.send (volume, { { 0, start }, { 299, start }, { 300, 0.8f } });
+            rig.send (volume, points);
             rig.play (1024, at (400, note));
             return rig.sound;
         };
-        const auto same = play (0.8f);
+        const auto same = play ({ { 0, 0.8f }, { 299, 0.8f }, { 300, 0.8f } });
         CHECK_GT (rms (same), 0.001);
-        CHECK_LT (largestDifference (play (0.2f), same), 1.0e-6);
+        CHECK_LT (largestDifference (play ({ { 0, 0.2f }, { 299, 0.2f }, { 300, 0.8f } }), same), 1.0e-6);
+        CHECK_LT (largestDifference (play ({ { 0, 0.2f }, { 300, 0.4f }, { 300, 0.8f } }), same), 1.0e-6); // the line before is not quite at its end
     }
 }
 

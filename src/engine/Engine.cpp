@@ -125,7 +125,7 @@ void Engine::setParams (const float* values, int samplesToNext)
     {
         const auto k = (size_t) i;
         const float value = values[sourceOf (i, values)];
-        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn || lineLeft[k] > 0);
+        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn || (lineLeft[k] > 0 && ! moves));
         if (samplesToNext > 0) moved[k] = moves;
         if (! moves && ! (snap && p[k] != target[k])) continue;
         const auto& info = paramInfo (i);
