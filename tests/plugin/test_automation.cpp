@@ -216,19 +216,23 @@ TEST_CASE ("automation: a jump is heard at its sample")
         }
 }
 
-TEST_CASE ("automation: a jump does not wait for the lines of other parameters")
+TEST_CASE ("automation: a jump does not wait for the lines of other parameters, nor they for a jump")
 {
-    auto play = [] (float end)
+    auto play = [] (int other, const Points& others, const Points& points)
     {
         Rig rig;
         rig.play (1024, at (0, note));
-        rig.send (filterParam (0, FltReso), { { 690, 0.5f }, { 1023, 0.1f } }); // where one bar goes over into the next, say
-        rig.send (volume, { { 689, 1.0f }, { 690, end } });
+        rig.send (other, others);
+        rig.send (volume, points);
         rig.play (1024);
         return rig.sound;
     };
-    const int first = firstDifference (play (0.2f), play (1.0f), 1024);
+    const int inaudible = delayParam (DlyFeedback); // the delay is off
+    const Points bend { { 690, 0.5f }, { 1023, 0.1f } };
+    const int first = firstDifference (play (inaudible, bend, { { 689, 1.0f }, { 690, 0.2f } }), play (inaudible, bend, { { 690, 1.0f } }), 1024);
     CHECK (first >= 690 && first < 698);
+    const Points line { { 687, 1.0f }, { 1023, 0.5f } };
+    CHECK_LT (largestDifference (play (inaudible, { { 686, 0.1f }, { 687, 0.9f } }, line), play (inaudible, { { 1023, 0.1f } }, line)), 1.0e-3);
 }
 
 TEST_CASE ("automation: the first step of all is heard at its sample, also one to the bottom")
