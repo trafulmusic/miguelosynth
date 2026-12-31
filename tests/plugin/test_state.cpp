@@ -91,7 +91,7 @@ TEST_CASE ("plugin: automation of version 1.0 means the same to the last bit")
 TEST_CASE ("plugin: automation of a list that has grown means the same in every format")
 {
     using P = juce::AudioProcessor;
-    constexpr int param = lfoParam (0, LfoDest1), first = 33; // so many destinations had version 1.0
+    constexpr int param = lfoParam (0, LfoDest1), first = 33; // version 1.0 had this many destinations
     for (const auto format : { P::wrapperType_VST3, P::wrapperType_AudioUnit, P::wrapperType_LV2, P::wrapperType_Undefined })
     {
         P::setTypeOfNextNewPlugin (format);

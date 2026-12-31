@@ -61,8 +61,9 @@ recibir los osciladores de su parte, los de la otra, los de ambas o nada.
 | Doble clic, o `Ctrl`/`Cmd` + clic | Vuelve al valor inicial |
 | Clic derecho | Escribir un valor, volver al inicial, [modularlo](#modulación), *MIDI Learn*, olvidar el CC, [bloquearlo](#bloquear-controles) y las opciones del programa anfitrión |
 
-Mientras se mueve un control, su nombre y su valor aparecen sobre Miguelo. Los botones **C** y **P** de osciladores, filtros,
-envolventes, arpegiador y efectos copian sus ajustes y los pegan en otro del mismo tipo: por ejemplo, del oscilador A1 al B2.
+Mientras se mueve un control, su nombre y su valor aparecen a los pies de Miguelo. Los botones **C** y **P** de osciladores,
+filtros, envolventes, arpegiador y efectos copian sus ajustes y los pegan en otro del mismo tipo: por ejemplo, del oscilador A1
+al B2.
 
 En Linux, un clic en el plugin le quita el teclado al programa de música: conviene hacer clic en él antes de usar sus atajos.
 
@@ -78,7 +79,7 @@ En Linux, un clic en el plugin le quita el teclado al programa de música: convi
 - **MIDI Learn** — asigna un control del teclado MIDI a uno de la pantalla ([más abajo](#midi)).
 - **Poly** — número máximo de notas a la vez, de 1 a 16. Al lado, las voces que suenan ahora y las que caben: notas × unísono.
 - **Menu** — *Init*, *Randomise* (un sonido al azar, siempre tocable) y su versión salvaje, que mueve todo; *Revert*,
-  carpeta de presets, calidad, tamaño de la ventana, CC de fábrica y *About*.
+  controles bloqueados, carpeta de presets, calidad, tamaño de la ventana, CC de fábrica y *About*.
 
 El tamaño de la ventana también se cambia arrastrando su esquina inferior derecha.
 
@@ -96,7 +97,7 @@ Cada oscilador suena con hasta 8 voces a la vez, así que una nota puede tener 3
 | Stereo | Cuánto se reparten las voces entre izquierda y derecha |
 | Pan | Posición de todo el oscilador |
 | Phase | Punto de la onda en que empieza la nota, si *Retrig* está encendido |
-| Width | Ancho de pulso, solo en las tres ondas *Pulse*. A cero es el de su nombre; al −100 % queda en una aguja, y al 100 % llega al doble. Movido por un LFO, un oscilador suena como varios |
+| Width | Ancho de pulso, solo en las tres ondas *Pulse*. A cero es el de su nombre; al −100 % queda en una aguja, y al 100 % llega al doble (en *Pulse*, que ya es la mitad, es otra aguja). Movido por un LFO, un oscilador suena como varios |
 | Retrig | Encendido, cada nota empieza en la misma fase: ataque siempre igual. Apagado, la fase corre libre, como en un analógico |
 | Inv | Invierte la polaridad |
 
@@ -155,9 +156,9 @@ con la versión AU no llega hasta el ancho de pulso: se elige en la ventana.
 
 ### Conectar arrastrando
 
-El título de un LFO o de una envolvente se arrastra hasta el control que tiene que mover: sirven todos los que se iluminan, y
-también las pestañas de los efectos. Con `Shift`, la conexión vale para las dos partes. Ocupa un lugar libre de esa fuente o
-de la matriz, donde después se ajusta la cantidad, y nunca pisa una que ya está. *Undo* la deshace.
+El título de un LFO o de una envolvente se arrastra hasta el control que tiene que mover: sirven todos los que se iluminan,
+también las pestañas de *Distort*, *Phaser*, *Reverb* y *Delay*. Con `Shift`, la conexión vale para las dos partes. Ocupa un
+lugar libre de esa fuente o de la matriz, donde después se ajusta la cantidad, y nunca pisa una que ya está. *Undo* la deshace.
 
 El clic derecho en un control hace lo mismo con todas las fuentes, también la velocidad o la rueda: *Modulate … with*. Debajo
 está lo que ya lo mueve, para cambiarle la cantidad o quitarlo.
@@ -165,7 +166,8 @@ está lo que ya lo mueve, para cambiarle la cantidad o quitarlo.
 ### Ver la modulación
 
 El arco interior de una perilla muestra hasta dónde la lleva la modulación, y el punto, dónde está ahora. *Oct*, *Note* y *Fine*
-comparten una línea, en el borde de *Fine*. Un punto verde en la pestaña de un efecto avisa que algo lo modula.
+comparten una línea, en el borde de *Fine*. Los dos osciladores de una parte se modulan juntos, y lo que se conecta a
+*Filter Ctrl* se ve en los dos filtros. Un punto verde en la pestaña de un efecto avisa que algo lo modula.
 
 ### Cuánto mueve
 
@@ -238,11 +240,14 @@ comentario); a la izquierda están las categorías. Las flechas del teclado camb
 
 - **Favourites** — este banco reúne los presets con estrella. Un clic en la estrella que cada preset tiene a la izquierda,
   también los de fábrica, la enciende o la apaga; `F3` hace lo mismo con el que suena. En este banco, las teclas de borrar solo
-  quitan la estrella.
+  quitan la estrella. Cada uno conserva el número de su propio banco, y los cambios de programa MIDI siguen eligiendo en ese
+  banco, no entre los favoritos.
 - **Save as…** — nombre, categoría, autor, comentario y banco. Escribir un banco que no existe lo crea. **Revert** — vuelve a
   lo guardado.
-- **Clic derecho** en un preset — cambiarle el nombre (también con `F2`), copiarlo, pegar otro delante o en su lugar, o borrarlo.
-- **Delete** — borra un preset propio o, si hay un banco elegido, también el banco entero.
+- **Clic derecho** en un preset — cambiarle el nombre (también con `F2`), ponerle o quitarle la estrella, copiarlo, pegar otro
+  delante o en su lugar, o borrarlo.
+- **Delete** — borra un preset propio o, si está elegido uno de los bancos propios, también el banco entero. En *Favourites*
+  puede quitar solo la estrella.
 - **Copy / Paste** — un preset completo, también entre dos ventanas de Miguelo Synth o en un mensaje: viaja como texto.
 - **Import…** — presets y bancos de Miguelo Synth, y los `.fxp` y `.fxb` de Sylenth1: archivos sueltos o una carpeta entera.
   También se pueden arrastrar a la ventana.
@@ -254,12 +259,13 @@ El número de cada preset es su lugar en el banco, y el que usan los cambios de 
 ### Bloquear controles
 
 Con el clic derecho, *Lock* deja un control como está mientras se prueban otros sonidos: al cargar un preset, pegarlo o usar
-*Init*, *Revert* o *Randomise*, conserva su valor. *Lock all of…* hace lo mismo con el módulo entero. Sirve, por ejemplo, para
-llevar un arpegio de preset en preset, o para que *Randomise* cambie todo menos los osciladores.
+*Init*, *Revert* o *Randomise*, conserva su valor. *Lock all of…* hace lo mismo con el módulo entero (*Voice* son *Poly*,
+*Porta*, *Bend*, *Tune* y *Mono*). Sirve, por ejemplo, para llevar un arpegio de preset en preset, o para que *Randomise* cambie
+todo menos los osciladores.
 
-Lo bloqueado lleva un candado y se puede seguir moviendo. El candado de la barra superior muestra la lista y lo libera, de a
-uno o todo junto. *Undo* y *A/B* no hacen caso: devuelven exactamente lo que había. Los candados se guardan con la canción, no
-con el preset.
+Lo bloqueado lleva un candado y se puede seguir moviendo, también con el botón **P** de su módulo; esos cambios no encienden el
+asterisco. El candado de la barra superior muestra la lista y lo libera, de a uno o todo junto. *Undo* y *A/B* no hacen caso:
+devuelven exactamente lo que había. Los candados se guardan con la canción, no con el preset.
 
 ### La carpeta
 
@@ -279,7 +285,8 @@ igual.
 ## MIDI
 
 **MIDI Learn**: se pulsa el botón, se toca un control en la pantalla y se mueve uno del teclado MIDI (o al revés). La
-asignación vale para todos los proyectos y se guarda para siempre. Con el clic derecho se aprende o se olvida un control suelto.
+asignación vale para todos los proyectos y se guarda para siempre, en `midi-map.json`, al lado de la carpeta de presets. Con el
+clic derecho se aprende o se olvida un control suelto.
 
 Funciones fijas: nota, velocidad, *aftertouch*, rueda de afinación, CC 1 (rueda de modulación), CC 11 (expresión), CC 64
 (pedal de sostenido) y cambio de programa, que elige entre 128 presets del banco actual: los primeros o, si el que suena está más
@@ -308,7 +315,8 @@ La asignación de fábrica:
 *Menu → Quality* elige el sobremuestreo de osciladores y filtros: *Eco* (1×), *Standard* (2×) o *Ultra* (4×). *Standard* basta
 casi siempre; *Ultra* tiene sentido al exportar sonidos muy saturados, y por eso se enciende solo mientras el programa de
 música exporta (*Ultra when exporting*, en el mismo menú). Algunos no avisan que están exportando: ahí hay que elegir *Ultra*
-a mano. Las canciones hechas con la versión 1.0 lo traen apagado, para sonar como sonaban.
+a mano. Las canciones hechas con la versión 1.0 lo traen apagado, para sonar como sonaban: se enciende en cada Miguelo Synth de
+la canción.
 
 Lo que más consume son las voces: 4 osciladores × 8 voces × 16 notas son 512. Lo apagado no gasta: osciladores en *Off*,
 efectos sin luz, notas terminadas.

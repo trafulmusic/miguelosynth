@@ -516,7 +516,7 @@ public:
         add<ValueBox> ({ 296, 8, 58, 40 }, arpParam (ArpOctaves), accent);
         add<ValueBox> ({ 360, 8, 58, 40 }, arpParam (ArpWrap), accent);
         add<ValueBox> ({ 424, 8, 88, 40 }, arpParam (ArpVelocityMode), accent);
-        add<Knob> ({ 518, 2, 46, 58 }, kArpSwingParam, accent).setTooltip ("Every second step comes later. 66 % is a triplet feel");
+        add<Knob> ({ 518, 2, 46, 58 }, kArpSwingParam, accent).setTooltip ("Every second step comes later. 67 % is a triplet feel");
         const auto& info = pageInfo (FxPanel::Arp);
         addCopyPaste (info.tab, info.firstParam, info.numParams, { 640, 8 }, {}, kArpSwingParam);
         for (int half = 0; half < 2; ++half)

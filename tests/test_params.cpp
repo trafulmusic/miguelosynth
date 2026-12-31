@@ -60,7 +60,7 @@ TEST_CASE ("params: block addressing matches the table order")
 
 TEST_CASE ("params: what version 1.1 added comes last and leaves an older sound as it is")
 {
-    constexpr int first = 253; // so many had version 1.0
+    constexpr int first = 253; // version 1.0 had this many
     CHECK (paramInfo (first - 1).id == "quality");
     CHECK (paramInfo (first).id == "a1_width");
     std::array<float, (size_t) kNumParams> init;

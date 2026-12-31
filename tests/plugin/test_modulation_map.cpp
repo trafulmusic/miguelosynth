@@ -321,7 +321,7 @@ TEST_CASE ("modulation map: speed of the ranges")
     };
     const double usual = nanoseconds (patches), most = nanoseconds ({ decode (slowest) });
     INFO ("%.0f ns for a factory preset, %.0f ns at most", usual, most);
-    CHECK_LT (most, 1.0e5); // the window asks 30 times per second
+    CHECK_LT (most, 1.0e5); // the window asks about 60 times per second
 }
 
 //==============================================================================

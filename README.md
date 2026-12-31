@@ -8,8 +8,8 @@ standalone app, and it opens Sylenth1 presets. Created by [Traful](https://trafu
 - **Two parts, four oscillators**, each with up to 8 unison voices: 512 voices with 16 notes, without audible aliasing. The width
   of the pulse waves can be modulated.
 - **Two ladder filters** without delay in their feedback, which saturate like analogue ones and oscillate on their own.
-- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources. Drag them onto a knob to
-  connect them, and see how far they move it.
+- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources. Drag an LFO or an
+  envelope onto a knob to connect the two, and see how far the knob moves.
 - **Arpeggiator and sequencer** with swing and 16 steps of velocity, transposition and hold.
 - **Seven effects**: distortion, phaser, chorus/flanger, equalizer, reverb, delay and compressor.
 - **Favourites**, and locks that keep what you like while you try other presets.

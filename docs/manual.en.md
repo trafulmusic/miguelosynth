@@ -80,7 +80,7 @@ On Linux, a click on the plug-in takes the keyboard away from the music program:
 - **Poly** — how many notes can sound at once, from 1 to 16. Next to it, the voices that sound now and those that fit: notes ×
   unison.
 - **Menu** — *Init*, *Randomise* (a random sound, always playable) and its wild version, which moves everything; *Revert*,
-  presets folder, quality, window size, factory CCs and *About*.
+  locked controls, presets folder, quality, window size, factory CCs and *About*.
 
 You can also change the size of the window by dragging its bottom right corner.
 
@@ -98,7 +98,7 @@ Each oscillator sounds with up to 8 voices at once, so a note can have 32.
 | Stereo | How widely the voices are spread between left and right |
 | Pan | Position of the whole oscillator |
 | Phase | The point of the wave at which the note starts, if *Retrig* is on |
-| Width | Pulse width, only for the three *Pulse* waves. At zero it is the one in their name; at −100% only a needle is left, and at 100% it has doubled. With an LFO moving it, one oscillator sounds like several |
+| Width | Pulse width, only for the three *Pulse* waves. At zero it is the one in their name; at −100% only a needle is left, and at 100% it has doubled (for *Pulse*, which is half already, that is another needle). With an LFO moving it, one oscillator sounds like several |
 | Retrig | On, every note starts at the same phase, so the attack is always the same. Off, the phase runs freely, as in an analogue synthesizer |
 | Inv | Inverts the polarity |
 
@@ -159,9 +159,9 @@ not go as far as the pulse width: choose that in the window.
 
 ### Connecting by dragging
 
-Drag the title of an LFO or of an envelope onto the control that it should move: whatever lights up will do, and so will the
-tabs of the effects. With `Shift`, the connection counts for both parts. It takes a free place of that source or of the
-matrix, where you can then set the amount, and never overwrites one that is there. *Undo* takes it back.
+Drag the title of an LFO or of an envelope onto the control that it should move: whatever lights up will do, also the tabs of
+*Distort*, *Phaser*, *Reverb* and *Delay*. With `Shift`, the connection counts for both parts. It takes a free place of that
+source or of the matrix, where you can then set the amount, and never overwrites one that is there. *Undo* takes it back.
 
 A right click on a control does the same with every source, also velocity or the wheel: *Modulate … with*. Below that is
 whatever moves it already, to change its amount or to remove it.
@@ -169,7 +169,8 @@ whatever moves it already, to change its amount or to remove it.
 ### Seeing the modulation
 
 The inner arc of a knob shows how far the modulation takes it, and the dot where it is now. *Oct*, *Note* and *Fine* share a
-line, at the edge of *Fine*. A green dot on the tab of an effect means that something modulates it.
+line, at the edge of *Fine*. The two oscillators of a part are modulated together, and whatever is connected to *Filter Ctrl*
+shows on both filters. A green dot on the tab of an effect means that something modulates it.
 
 ### How far it goes
 
@@ -243,11 +244,14 @@ comment); the categories are on the left. The arrow keys change the preset while
 
 - **Favourites** — this bank gathers the presets that have a star. A click on the star at the left of a preset, factory ones
   included, switches it on and off; `F3` does the same for the one that sounds. In this bank, the delete keys only take the
-  star away.
+  star away. Each one keeps its number in its own bank, and MIDI program changes go on choosing from that bank, not from the
+  favourites.
 - **Save as…** — name, category, author, comment and bank. Typing the name of a bank that does not exist creates it. **Revert** —
   goes back to what was saved.
-- **Right click** on a preset — rename it (also with `F2`), copy it, paste another one before it or in its place, or delete it.
-- **Delete** — deletes a preset of your own or, if a bank is chosen, also the whole bank.
+- **Right click** on a preset — rename it (also with `F2`), give it a star or take it away, copy it, paste another one before it
+  or in its place, or delete it.
+- **Delete** — deletes a preset of your own or, if one of your own banks is chosen, also the whole bank. In *Favourites* it can
+  take away just the star.
 - **Copy / Paste** — a complete preset, also between two windows of Miguelo Synth or in a message: it travels as text.
 - **Import…** — presets and banks of Miguelo Synth, and the `.fxp` and `.fxb` files of Sylenth1: single files or a whole folder.
   You can also drag them onto the window.
@@ -259,12 +263,13 @@ The number of each preset is its place in the bank, and the one that MIDI progra
 ### Locking controls
 
 With a right click, *Lock* leaves a control as it is while you try other sounds: when you load a preset, paste one or use
-*Init*, *Revert* or *Randomise*, it keeps its value. *Lock all of…* does the same with the whole module. That is how you take
-an arpeggio from preset to preset, for example, or let *Randomise* change everything except the oscillators.
+*Init*, *Revert* or *Randomise*, it keeps its value. *Lock all of…* does the same with the whole module (*Voice* stands for
+*Poly*, *Porta*, *Bend*, *Tune* and *Mono*). That is how you take an arpeggio from preset to preset, for example, or let
+*Randomise* change everything except the oscillators.
 
-Whatever is locked wears a padlock, and you can still move it. The padlock in the top bar shows the list, and unlocks them one
-by one or all together. *Undo* and *A/B* take no notice: they bring back exactly what was there. The locks are saved with the
-song, not with the preset.
+Whatever is locked wears a padlock, and you can still move it, also with the **P** button of its module; that does not bring up
+the asterisk. The padlock in the top bar shows the list, and unlocks them one by one or all together. *Undo* and *A/B* take no
+notice: they bring back exactly what was there. The locks are saved with the song, not with the preset.
 
 ### The folder
 
@@ -283,7 +288,8 @@ behind. A preset keeps its star when you move or rename its file, as long as no 
 ## MIDI
 
 **MIDI Learn**: press the button, touch a control on the screen and move one on the MIDI keyboard (or the other way round). The
-assignment holds for all your projects and is kept for good. With a right click you teach or forget a single control.
+assignment holds for all your projects and is kept for good, in `midi-map.json`, next to the presets folder. With a right click
+you teach or forget a single control.
 
 Fixed functions: note, velocity, *aftertouch*, pitch wheel, CC 1 (modulation wheel), CC 11 (expression), CC 64 (sustain pedal)
 and program change, which chooses among 128 presets of the current bank: the first ones or, if the one that sounds is further
@@ -312,7 +318,8 @@ The factory assignment:
 *Menu → Quality* chooses the oversampling of oscillators and filters: *Eco* (1×), *Standard* (2×) or *Ultra* (4×). *Standard*
 is almost always enough; *Ultra* makes sense when you export heavily saturated sounds, and so it comes on by itself while the
 music program exports (*Ultra when exporting*, in the same menu). Some do not say that they are exporting: choose *Ultra*
-yourself there. Songs made with version 1.0 come with this switched off, to sound as they did.
+yourself there. Songs made with version 1.0 come with this switched off, to sound as they did: switch it on in each Miguelo
+Synth of the song.
 
 The voices take the most: 4 oscillators × 8 voices × 16 notes are 512. Whatever is off costs nothing: oscillators at *Off*,
 effects without light, notes that have ended.
