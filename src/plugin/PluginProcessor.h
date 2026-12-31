@@ -97,8 +97,9 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
     juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3Programs; }
-    /** Where the wrappers put the automation of the next block. */
-    HostAutomation& getHostAutomation() { return hostAutomation; }
+    /** Every point of the host's automation in the next block, in the host's order: see HostAutomation. After that, the wrapper moves the
+        parameter, unless it is there already. */
+    void addAutomation (int param, int time, float position, bool isStep) noexcept;
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -159,7 +160,7 @@ private:
     size_t nextMove = 0; // of those of hostAutomation
     int playedTo = 0, lastCut = 0; // samples of the block. The cut is one for a jump
     bool isFirstBlock = true;      // since prepareToPlay() or a reset
-    Vst3Programs vst3Programs { hostAutomation };
+    Vst3Programs vst3Programs { [this] (int index, int time, float position) { addAutomation (index, time, position, false); } };
     std::atomic<int> pendingProgram { -1 };
     std::atomic<bool> programIsLoading { false };
     juce::WaitableEvent programLoaded;

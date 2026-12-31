@@ -166,6 +166,13 @@ void MigueloProcessor::parameterValueChanged (int index, float position)
     if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack) setAutomated (index, position);
 }
 
+void MigueloProcessor::addAutomation (int param, int time, float position, bool isStep) noexcept
+{
+    hostAutomation.add (param, time, position, isStep);
+    // The wrapper says nothing if the parameter is there already, and a program may be loaded before the block starts
+    if (isNonRealtime() && juce::isPositiveAndBelow (param, kNumParams)) setAutomated (param, position);
+}
+
 void MigueloProcessor::setAutomated (int param, float position) noexcept
 {
     if (isNonRealtime()) midiMap.forgetPendingMoves (param); // an export is far ahead of the timer, which passes them on
@@ -479,9 +486,6 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true); // merges the on-screen keyboard
 
     hostAutomation.makeMoves (numSamples);
-    if (isNonRealtime())
-        for (int i = 0; i < kNumParams; ++i) // the wrappers say nothing if the parameter is there already
-            if (const float latest = hostAutomation.getLatest (i); latest >= 0.0f) setAutomated (i, latest);
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
     const bool isLoading = pendingProgram.load() >= 0 || programIsLoading.load();
     if (! isLoading) playsNextSound = false; // the parameters have followed
@@ -744,7 +748,7 @@ struct ClapProcessor final : miguelo::MigueloProcessor, clap_juce_extensions::cl
     {
         const auto* change = reinterpret_cast<const clap_event_param_value*> (event);
         if (const auto* p = findParameterByParameterId (change->param_id))
-            getHostAutomation().add (p->processorParam->getParameterIndex(), (int) event->time - blockStart, (float) change->value, true);
+            addAutomation (p->processorParam->getParameterIndex(), (int) event->time - blockStart, (float) change->value, true);
         handleParameterChange (change); // what the wrapper does without this class
     }
 };

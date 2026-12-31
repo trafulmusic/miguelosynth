@@ -38,7 +38,7 @@ struct Rig
         A step is what CLAP hosts send. */
     void send (int param, const Points& points, bool isStep = false)
     {
-        for (const auto& p : points) synth.getHostAutomation().add (param, p.time, p.position, isStep);
+        for (const auto& p : points) synth.addAutomation (param, p.time, p.position, isStep);
         auto& target = synth.getParam (param);
         if (const float last = points.back().position; ! juce::exactlyEqual (target.getValue(), last)) target.setValueNotifyingHost (last);
     }
@@ -626,7 +626,7 @@ TEST_CASE ("automation: what comes together with a program change belongs to the
         }
 }
 
-TEST_CASE ("automation: what an export has already goes on when its program is loaded in the middle of a block")
+TEST_CASE ("automation: what an export has already goes on when its program is loaded in the middle of a block, or just before it")
 {
     struct Loader final : juce::AudioPlayHead
     {
@@ -639,20 +639,22 @@ TEST_CASE ("automation: what an export has already goes on when its program is l
         MigueloProcessor& synth;
     };
     for (const auto& point : { Point { 500, 0.0f }, Point { 500, 1.0f }, Point { 0, 1.0f } }) // it is at 1 already
-    {
-        Rig rig (true);
-        const HalfAndFull programs (rig.synth);
-        rig.play (1024, at (0, note));
-        rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.half)));
-        CHECK (rig.synth.getPresets().getCurrent().name == "Full");
-        Loader loader (rig.synth);
-        rig.synth.setPlayHead (&loader);
-        rig.send (volume, { point });
-        rig.play (1024);
-        rig.synth.setPlayHead (nullptr);
-        CHECK (rig.synth.getPresets().getCurrent().name == "Half");
-        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * point.position, 1.0e-3f);
-    }
+        for (const bool isInBlock : { true, false })
+        {
+            Rig rig (true);
+            const HalfAndFull programs (rig.synth);
+            rig.play (1024, at (0, note));
+            rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.half)));
+            CHECK (rig.synth.getPresets().getCurrent().name == "Full");
+            Loader loader (rig.synth);
+            rig.synth.setPlayHead (&loader);
+            rig.send (volume, { point });
+            if (! isInBlock) rig.synth.update();
+            rig.play (1024);
+            rig.synth.setPlayHead (nullptr);
+            CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+            CHECK_NEAR (rig.synth.getValue (volume), 100.0f * point.position, 1.0e-3f);
+        }
 }
 
 TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")
@@ -854,22 +856,28 @@ TEST_CASE ("automation: when there are too many points, a block is played as in 
 TEST_CASE ("automation: nonsense from the host does no harm")
 {
     const float strange[] { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -3.0f, 7.0f };
-    Rig rig;
-    rig.play (512, at (0, note));
-    Rng rng;
-    for (int block = 0; block < 300; ++block)
+    for (const bool isExport : { false, true })
     {
-        const int n = (int) (rng.nextU32() % 600);
-        for (int k = 0; k < 20; ++k)
+        Rig rig (isExport);
+        rig.play (512, at (0, note));
+        Rng rng;
+        for (int block = 0; block < 300; ++block)
         {
-            const int param = (int) (rng.nextU32() % (uint32_t) (kNumParams + 20)) - 10, time = (int) (rng.nextU32() % 2000) - 700;
-            const float position = rng.nextU32() % 4 == 0 ? strange[rng.nextU32() % 5] : rng.next01();
-            rig.synth.getHostAutomation().add (param, time, position, rng.nextU32() % 2 == 0);
-            if (param >= 0 && param < kNumParams) rig.synth.getParam (param).setValueNotifyingHost (position);
+            const int n = (int) (rng.nextU32() % 600);
+            for (int k = 0; k < 20; ++k)
+            {
+                const int param = (int) (rng.nextU32() % (uint32_t) (kNumParams + 20)) - 10, time = (int) (rng.nextU32() % 2000) - 700;
+                const float position = rng.nextU32() % 4 == 0 ? strange[rng.nextU32() % 5] : rng.next01();
+                rig.synth.addAutomation (param, time, position, rng.nextU32() % 2 == 0);
+                if (param >= 0 && param < kNumParams) rig.synth.getParam (param).setValueNotifyingHost (position);
+            }
+            auto events = at (n / 2, note);
+            if (block % 7 == 0) events.addEvent (juce::MidiMessage::programChange (1, block / 7), n / 2);
+            if (block % 3 == 0) rig.synth.update();
+            rig.play (n, events);
         }
-        rig.play (n, at (n / 2, note));
+        CHECK (allFinite (rig.sound));
     }
-    CHECK (allFinite (rig.sound));
 
     // Times that go back count as the latest one, and those after the block as its last sample
     HostAutomation automation;

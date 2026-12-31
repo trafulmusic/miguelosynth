@@ -3,9 +3,11 @@
 // the parameters.
 #pragma once
 
-#include "HostAutomation.h"
+#include "engine/Params.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
+
+#include <functional>
 
 namespace miguelo
 {
@@ -15,7 +17,7 @@ namespace miguelo
 class Vst3Programs final : public juce::VST3ClientExtensions
 {
 public:
-    explicit Vst3Programs (HostAutomation& a) : automation (a) {}
+    explicit Vst3Programs (std::function<void (int index, int time, float position)> f) : addPoint (std::move (f)) {}
 
     /** To be called whenever the names may have changed, and once before the host reads them. */
     void setNames (const juce::StringArray&);
@@ -27,7 +29,7 @@ public:
         override
        #endif
     {
-        automation.add (index, time, position, false);
+        addPoint (index, time, position);
     }
     /** Hosts such as Ardour know a parameter by its place in the list. Bypass and the program are where version 1.0 had them, right after its
         own parameters, and the later ones follow. This, too, needs cmake/patch-juce.cmake. */
@@ -40,7 +42,7 @@ public:
     }
 
 private:
-    HostAutomation& automation;
+    std::function<void (int, int, float)> addPoint;
     Steinberg::FUnknown* handler = nullptr; // the wrapper keeps it alive
     juce::StringArray names;
 };

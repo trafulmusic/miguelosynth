@@ -197,8 +197,9 @@ void MidiMap::forgetPendingMoves (const ParamLocks& locks) noexcept
 
 void MidiMap::forgetPendingMoves (int param) noexcept
 {
+    const int shown = representative (param); // looked up once: in an export this comes with every point of the automation
     for (int cc = 0; cc < 128; ++cc)
-        if (assignment->getParam (cc) == representative (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
+        if (assignment->getParam (cc) == shown) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
 void MidiMap::startLearning()
