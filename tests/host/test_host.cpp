@@ -1,6 +1,7 @@
 // Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
 // The VST3 and the CLAP as a Linux host sees them: through the interfaces of the formats, and without a window. What the wrappers do does
-// not come up in tests/plugin, and that of JUCE only passes on the times of the automation with cmake/patch-juce.cmake.
+// not come up in tests/plugin, and that of JUCE only passes on the times of the automation, and keeps the places of the parameters, with
+// cmake/patch-juce.cmake.
 // Usage: miguelo_host_tests <Miguelo Synth.so or Miguelo Synth.clap> [substring of the test names to run]
 #include "support/Analysis.h"
 #include "support/MiniTest.h"
@@ -182,6 +183,11 @@ struct Instance final : Plugin
     }
     /** What the host's own sliders do. */
     void turn (double position) { controller->setParamNormalized (changes.queue.id, position); }
+    std::string getTitle (int place) const
+    {
+        Vst::ParameterInfo info;
+        return controller->getParameterInfo (place, info) == kResultOk ? std::string (info.title, std::find (info.title, info.title + 128, 0)) : std::string();
+    }
 
     Vst::IComponent* component = nullptr;
     Vst::IAudioProcessor* processor = nullptr;
@@ -383,6 +389,25 @@ TEST_CASE ("host: one value per block, at its first sample, does what a turn of 
     const auto x = play (true);
     CHECK_GT (analysis::rms (x), 0.01);
     CHECK (x == play (false));
+}
+
+TEST_CASE ("host: what version 1.0 had stays in its place of the list")
+{
+    // Ardour, for one, saves automation by these places
+    if (isClap())
+    {
+        INFO ("only for VST3: CLAP hosts go by the identifier");
+        return;
+    }
+    const auto plugin = create ("Osc A1 Pulse Width");
+    const auto& instance = static_cast<vst3::Instance&> (*plugin);
+    const std::pair<int, const char*> places[] { { 0, "Osc A1 Wave" }, { 252, "Quality" }, { 253, "Bypass" }, { 254, "Program" }, { 255, "Osc A1 Pulse Width" },
+                                                 { 259, "Arp Swing" }, { 260, "Amp Env Link" } };
+    for (const auto& [place, title] : places)
+    {
+        INFO ("%d: %s", place, instance.getTitle (place).c_str());
+        CHECK (instance.getTitle (place) == title);
+    }
 }
 
 int main (int argc, char** argv)

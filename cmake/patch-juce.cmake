@@ -1,6 +1,7 @@
-# Corrections to the downloaded copy of JUCE 9.0.7, until a release brings them: on updating JUCE, remove them. Only the last one has to
-# stay: it is no correction but an addition, without which VST3 hosts have one value of automation per block.
-# All but the last seventeen are JUCE's own, from its develop branch; the numbers are the commits.
+# Corrections to the downloaded copy of JUCE 9.0.7, until a release brings them: on updating JUCE, remove them. Only the last two have to
+# stay: they are no corrections but additions. Without them VST3 hosts have one value of automation per block, and some of them take
+# Bypass in a song of version 1.0 for another control.
+# All but the last eighteen are JUCE's own, from its develop branch; the numbers are the commits.
 # The code around them is that of JUCE, copyright (c) Raw Material Software Limited, under the AGPLv3, and that of Apple's
 # Audio Unit SDK, under the Apache License 2.0.
 # For a copy of your own: cmake -Djuce_SOURCE_DIR=/path/to/JUCE -P cmake/patch-juce.cmake
@@ -420,4 +421,55 @@ correct (juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 
                         setValueAndNotifyIfChanged (*param, (float) change->value);
                     }
+]])
+
+# Ours: some hosts, such as Ardour, know the parameters of a VST3 by their places in the list, not by their identifiers. JUCE puts Bypass
+# and the program after those of the plug-in, so each new one would move them. Now the new ones follow after these two, see
+# src/plugin/Vst3Programs.h.
+correct (juce_audio_processors_headless/utilities/juce_VST3ClientExtensions.h
+[[    virtual void setIComponentHandler (Steinberg::FUnknown*) {}
+]]
+[[    virtual void setIComponentHandler (Steinberg::FUnknown*) {}
+
+    /** How many parameters the plug-in had in its first version. In the list of the host the later ones
+        come after those of the wrapper, so that all the others stay where they were.
+    */
+    virtual int getNumFirstParameters() const { return 1 << 30; }
+    #define JUCE_VST3_FIRST_PARAMETERS 1
+]])
+set (vst3 juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp)
+correct (${vst3}
+[[                for (int i = 0; i < n; ++i)
+                {
+                    auto vstParamID = audioProcessor->getVSTParamIDForIndex (i);
+]]
+[[                const auto numOwn = pluginInstance->getParameters().size();
+                const auto* extensions = pluginInstance->getVST3ClientExtensions();
+                const auto numFirst = extensions != nullptr ? jmin (numOwn, extensions->getNumFirstParameters()) : numOwn;
+
+                const auto addParameters = [&] (int from, int to)
+                {
+                for (int i = from; i < to; ++i)
+                {
+                    auto vstParamID = audioProcessor->getVSTParamIDForIndex (i);
+]])
+correct (${vst3}
+[[                                                        (vstParamID == audioProcessor->getBypassParamID())));
+                }
+]]
+[[                                                        (vstParamID == audioProcessor->getBypassParamID())));
+                }
+                };
+
+                addParameters (0, numFirst);
+                addParameters (numOwn, n);
+]])
+correct (${vst3}
+[[                    parameters.addParameter (new ProgramChangeParameter (*pluginInstance, audioProcessor->getProgramParamID()));
+                }
+]]
+[[                    parameters.addParameter (new ProgramChangeParameter (*pluginInstance, audioProcessor->getProgramParamID()));
+                }
+
+                addParameters (numFirst, numOwn);
 ]])

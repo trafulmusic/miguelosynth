@@ -1,5 +1,6 @@
 // Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
-// Miguelo Synth — what JUCE's wrapper leaves out for VST3 hosts: new names of the programs, and the times of the automation.
+// Miguelo Synth — what JUCE's wrapper leaves out for VST3 hosts: new names of the programs, the times of the automation, and the places of
+// the parameters.
 #pragma once
 
 #include "HostAutomation.h"
@@ -27,6 +28,15 @@ public:
        #endif
     {
         automation.add (index, time, position, false);
+    }
+    /** Hosts such as Ardour know a parameter by its place in the list. Bypass and the program are where version 1.0 had them, right after its
+        own parameters, and the later ones follow. This, too, needs cmake/patch-juce.cmake. */
+    int getNumFirstParameters() const
+       #if JUCE_VST3_FIRST_PARAMETERS
+        override
+       #endif
+    {
+        return kNumFirstParams;
     }
 
 private:
