@@ -490,6 +490,117 @@ TEST_CASE ("arp: starting and stopping the host, tempo and division changes")
     CHECK (r.legal && off.legal && t.legal);
 }
 
+TEST_CASE ("arp: swing")
+{
+    // Every second step is late by up to half a step, with the host on its grid and without one. The gate is a share of what is left
+    for (bool playing : { false, true })
+        for (const auto& [swing, late] : { std::pair { 0.0f, 0 }, { 0.5f, 1500 }, { 2.0f / 3.0f, 2000 }, { 1.0f, 3000 } })
+        {
+            Rig r;
+            r.host = { 120.0, 0.0, playing };
+            r.s.swing = swing;
+            r.press ({ 60 });
+            r.run (6 * 6000);
+            CHECK (r.times() == Times ({ 0, 6000 + late, 12000, 18000 + late, 24000, 30000 + late }));
+            CHECK (r.times (false) == Times ({ (6000 + late) / 2, 6000 + late + (6000 - late) / 2, 12000 + (6000 + late) / 2,
+                                               18000 + late + (6000 - late) / 2, 24000 + (6000 + late) / 2, 30000 + late + (6000 - late) / 2 }));
+            CHECK (r.legal);
+        }
+
+    // The song says which ones are late, whenever the first key comes: at once in the first half of a step, or else with the next line
+    struct Start { double ppq; Times times; };
+    for (const auto& st : { Start { 0.25, { 3000, 6000, 15000 } }, Start { 0.18, { 0, 4680, 7680 } }, Start { 0.38, { 0, 2880, 11880 } },
+                            Start { 0.45, { 1200, 10200, 13200 } }, Start { -0.24, { 2760, 5760, 14760 } } })
+    {
+        Rig r;
+        r.host = { 120.0, st.ppq, true };
+        r.s.swing = 1.0f;
+        r.press ({ 60 });
+        r.run (16000);
+        auto times = r.times();
+        times.resize (3);
+        CHECK (times == st.times);
+    }
+
+    // Free running starts with a long one again after silence
+    Rig silent;
+    silent.s.swing = 1.0f;
+    silent.press ({ 60 });
+    silent.run (10000);
+    silent.letGo ({ 60 });
+    silent.run (1000);
+    silent.press ({ 60 });
+    silent.run (12500);
+    CHECK (silent.times() == Times ({ 0, 9000, 11000, 20000, 23000 }));
+
+    // Turning it while the song runs moves the late steps and nothing else
+    Rng rng;
+    Rig turned;
+    turned.sliceSize = 0;
+    turned.host = { 120.0, 0.0, true };
+    turned.press ({ 60 });
+    for (int i = 0; i < 3000; ++i)
+    {
+        turned.run (1 + (int64_t) (rng.nextU32() % 3000));
+        turned.s.swing = rng.next01();
+    }
+    const auto times = turned.times();
+    CHECK (turned.legal && (int64_t) times.size() >= turned.now / 6000);
+    for (size_t i = 0; i < times.size(); ++i)
+    {
+        const auto late = times[i] - 6000 * (int64_t) i;
+        CHECK (i % 2 == 0 ? late == 0 : late >= 0 && late <= 3000);
+    }
+}
+
+TEST_CASE ("arp: swing with song loops, jumps and other divisions")
+{
+    // Back to the grid with the next step, and its two kinds of steps never change places
+    Rng rng;
+    Rig r;
+    r.sliceSize = 0;
+    r.s.swing = 1.0f;
+    r.host = { 120.0, 0.0, true };
+    r.press ({ 60 });
+    std::vector<int64_t> jumps;
+    for (int i = 0; i < 2000; ++i)
+    {
+        r.run (1 + (int64_t) (rng.nextU32() % 20000));
+        r.host.ppq = 400.0 * rng.nextBipolar();
+        jumps.push_back (r.now);
+    }
+    CHECK (r.legal);
+    const auto on = r.times();
+    int64_t shortest = 1 << 30, longest = 0;
+    for (size_t i = 1; i < on.size(); ++i)
+    {
+        shortest = std::min (shortest, on[i] - on[i - 1]);
+        longest = std::max (longest, on[i] - on[i - 1]);
+    }
+    INFO ("steps of 9000 and 3000 samples took %d .. %d", (int) shortest, (int) longest);
+    CHECK (shortest >= 1340 && longest <= 14000);
+    for (const auto& n : r.notes)
+        if (n.event.on)
+        {
+            const double inPair = n.ppq - 0.5 * std::floor (n.ppq / 0.5 + 1.0e-6);
+            if (std::min (std::fabs (inPair), std::fabs (inPair - 0.375)) > 1.01 / 24000.0)
+                CHECK (std::find (jumps.begin(), jumps.end(), n.time) != jumps.end());
+        }
+
+    // From sixteenths to eighths and back: lines that both have in common stay where they are
+    Rig d;
+    d.host = { 120.0, 0.0, true };
+    d.s.swing = 1.0f;
+    d.press ({ 60 });
+    d.run (10000);
+    d.s.division = 19; // 1/8
+    d.run (62000);
+    d.s.division = 22; // 1/16
+    d.run (30000);
+    CHECK (d.times() == Times ({ 0, 9000, 18000, 24000, 42000, 48000, 66000, 72000, 81000, 84000, 93000, 96000 }));
+    CHECK (d.legal);
+}
+
 //==============================================================================
 TEST_CASE ("arp: keys, pedal and switching off")
 {
@@ -634,6 +745,7 @@ ArpSettings randomSettings (Rng& rng)
     s.division = 16 + pick (kNumTempoDivisions - 16);
     s.timeMs = 10.0f + 200.0f * (rng.next01() * rng.next01());
     s.gate = pick (5) == 0 ? (float) pick (2) : rng.next01();
+    s.swing = pick (3) == 0 ? 0.0f : rng.next01();
     s.octaves = 1 + pick (4);
     s.wrap = pick (17);
     s.velocityMode = (ArpVelocity) pick ((int) ArpVelocity::Count);
@@ -667,6 +779,7 @@ void improvise (Rig& r, uint32_t seed, int rounds)
             case 9: r.host.playing = ! r.host.playing; break;
             case 10: r.host.ppq = 100.0 * rng.nextBipolar(); break;
             case 11: r.host.ppq = std::floor (r.host.ppq); break;
+            case 12: r.s.swing = pick (3) == 0 ? 0.0f : rng.next01(); break;
             default: break;
         }
         r.run (1 + (int) (4000.0f * (rng.next01() * rng.next01())));

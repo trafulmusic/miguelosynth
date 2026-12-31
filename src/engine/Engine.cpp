@@ -170,6 +170,7 @@ void Engine::decodeParams()
     arpSettings.division = arpDivision ((int) at (ArpDivision));
     arpSettings.timeMs = at (ArpTimeMs);
     arpSettings.gate = 0.01f * at (ArpGate);
+    arpSettings.swing = 0.01f * p[(size_t) kArpSwingParam];
     arpSettings.octaves = (int) at (ArpOctaves);
     arpSettings.wrap = (int) at (ArpWrap);
     arpSettings.velocityMode = (ArpVelocity) (int) at (ArpVelocityMode);
