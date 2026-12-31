@@ -171,6 +171,7 @@ bool Engine::startLine (int index, float value, int samples)
     const auto& info = paramInfo (index);
     const float goal = sanitiseValue (info, value), glide = kGlideSeconds * (float) sampleRate;
     const float from = valueToNormalised (info, target[k]), to = valueToNormalised (info, goal);
+    moved[k] = false; // that is for values without times of their own
     if (std::fabs (to - from) * glide > (float) samples) return false;
 
     if (lineLeft[k] == 0) line[k] = from;

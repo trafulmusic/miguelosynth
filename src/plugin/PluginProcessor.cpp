@@ -202,6 +202,7 @@ void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
     engine.forceUltra (isNonRealtime() && isExportUltra());
     engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
     hostAutomation.prepare (juce::roundToInt (Engine::kGlideSeconds * sampleRate));
+    isFirstBlock = true;
     readParameters();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
 }
@@ -414,7 +415,12 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
 
-    if (resetPending.exchange (false)) engine.reset();
+    if (resetPending.exchange (false))
+    {
+        engine.reset();
+        hostAutomation.forgetPast();
+        isFirstBlock = true;
+    }
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true); // merges the on-screen keyboard
 
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
@@ -423,7 +429,11 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     readParameters();
     if (playsNextSound) putNextSound();
     hostAutomation.makeMoves (numSamples);
-    for (const auto& m : hostAutomation.getMoves()) snapshot[(size_t) m.param] = before[(size_t) m.param]; // the parameters are at the end of the block already
+    // The parameters are at the end of the block already. It starts where they were, but the first one of all where the first line leads:
+    // nobody has heard anything yet
+    const bool isFirst = numSamples > 0 && std::exchange (isFirstBlock, false);
+    for (auto m = hostAutomation.getMoves().crbegin(); m != hostAutomation.getMoves().crend(); ++m)
+        snapshot[(size_t) m->param] = isFirst && m->start == 0 ? params[(size_t) m->param]->convertFrom0to1 (m->position) : before[(size_t) m->param];
     const auto held = midiMap.apply (moves, snapshot.data());
     for (auto& m : hostAutomation.getMoves())
         if (held[(size_t) m.param]) m.param = -1;

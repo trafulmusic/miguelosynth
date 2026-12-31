@@ -27,9 +27,11 @@ void HostAutomation::prepare (int glide) noexcept
     points.clear();
     moves.clear();
     hasTooMany = false;
-    last.fill ({ -kLongAgo, 0, 0.0f, true });
     now = 0;
+    forgetPast();
 }
+
+void HostAutomation::forgetPast() noexcept { last.fill ({ -kLongAgo, 0, 0.0f, true }); }
 
 void HostAutomation::add (int param, int time, float position, bool isStep) noexcept
 {

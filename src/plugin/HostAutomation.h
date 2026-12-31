@@ -23,6 +23,8 @@ public:
     HostAutomation();
     /** Starts afresh. The engine takes so many samples for a jump. */
     void prepare (int glide) noexcept;
+    /** After a reset the song goes on somewhere else: the next points have nothing to do with those before. */
+    void forgetPast() noexcept;
     /** In the host's order, with a position from 0 to 1. For VST3 hosts it is the corner of a straight line, for CLAP hosts a step. */
     void add (int param, int time, float position, bool isStep) noexcept;
     void makeMoves (int numSamples) noexcept;

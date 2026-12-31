@@ -271,6 +271,51 @@ TEST_CASE ("automation: a flat part of a curve tells whether the points are its 
     }
 }
 
+TEST_CASE ("automation: a song starts where its automation is, not where that was at the end")
+{
+    for (const bool isReset : { true, false })
+        for (const int param : { volume, filterParam (0, FltCutoff), mixerParam (MixMain) })
+            for (const auto& points : { Points { { 511, 0.5f } }, Points { { 0, 0.5f }, { 511, 0.9f } } }) // some hosts give the first sample as well
+            {
+                if (! isReset && param != volume) continue; // these take their time, as in version 1.0
+                auto play = [&] (float end)
+                {
+                    Rig rig;
+                    rig.synth.setValue (filterParam (0, FltType), (float) FilterType::LowPass);
+                    rig.send (param, { { 400, end } });
+                    rig.play (512, at (0, note));
+                    if (isReset) rig.synth.reset();
+                    else         rig.synth.prepareToPlay (48000.0, 512);
+                    if (param == volume) rig.play (0); // there are hosts that begin with such a block
+                    rig.send (param, points);
+                    rig.play (512, at (0, note));
+                    rig.play (512);
+                    return rig.sound;
+                };
+                const auto same = play (0.5f);
+                CHECK_GT (rms (same, 512), 0.001);
+                CHECK_LT (largestDifference (play (1.0f), same, 512), 1.0e-6);
+            }
+}
+
+TEST_CASE ("automation: what jumps in silence is there when the note comes, also in the first block")
+{
+    for (const int blocks : { 0, 1 }) // before that one
+    {
+        auto play = [&] (float start)
+        {
+            Rig rig;
+            for (int k = 0; k < blocks; ++k) rig.play (1024);
+            rig.send (volume, { { 0, start }, { 299, start }, { 300, 0.8f } });
+            rig.play (1024, at (400, note));
+            return rig.sound;
+        };
+        const auto same = play (0.8f);
+        CHECK_GT (rms (same), 0.001);
+        CHECK_LT (largestDifference (play (0.2f), same), 1.0e-6);
+    }
+}
+
 TEST_CASE ("automation: points for every sample do not cut the sound into single ones")
 {
     // A curve goes on from one control block to the next, whatever the others do
