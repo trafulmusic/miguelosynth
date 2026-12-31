@@ -25,15 +25,16 @@ protected:
     }
     void own (std::unique_ptr<juce::Component>, juce::Rectangle<int> bounds);
 
-    /** C and P buttons in the top right corner for a contiguous block of parameters. Blocks of the
-        same kind can be pasted into each other, also across presets and plugin instances. */
-    void addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name = {});
+    /** C and P buttons in the top right corner for parameters that belong together: some in a row, and one more.
+        Those of the same kind can be pasted into each other, also across presets and plugin instances. */
+    void addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name = {}, int oneMore = -1);
+    void setTitle (const juce::String&);
 
     GuiContext& context;
     const juce::Colour accent;
 
 private:
-    const juce::String title;
+    juce::String title;
     std::vector<std::unique_ptr<juce::Component>> children;
 };
 
@@ -41,6 +42,11 @@ class OscPanel : public Panel
 {
 public:
     OscPanel (GuiContext&, int osc); // 0..3
+
+private:
+    void dimWidth (int osc);
+    Knob& width;
+    ParamWatcher watcher;
 };
 
 class FilterPanel : public Panel
@@ -53,6 +59,11 @@ class AmpEnvPanel : public Panel
 {
 public:
     AmpEnvPanel (GuiContext&, int part);
+    /** While they are linked, the envelope of part A is that of both. */
+    void showAsLinked (bool);
+
+private:
+    const int part;
 };
 
 class ModEnvPanel : public Panel

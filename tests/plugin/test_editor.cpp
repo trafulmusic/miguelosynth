@@ -43,6 +43,30 @@ juce::MouseEvent mouse (juce::Component& c, int modifiers = juce::ModifierKeys::
     return { juce::Desktop::getInstance().getMainMouseSource(), at, modifiers, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, at, now, clicks, false };
 }
 
+/** Carries out an entry of a menu. False if there is no such entry, or if it is greyed out. */
+bool choose (const juce::PopupMenu& menu, const juce::String& text)
+{
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+        if (const auto& item = it.getItem(); item.text == text && item.isEnabled && item.action != nullptr) { item.action(); return true; }
+    return false;
+}
+
+bool isTicked (const juce::PopupMenu& menu, const juce::String& text)
+{
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+        if (it.getItem().text == text) return it.getItem().isTicked;
+    return false;
+}
+
+/** The C or P button next to a control. */
+juce::Button& copyButton (MigueloEditor& editor, int param, const char* name)
+{
+    juce::Button* found = nullptr;
+    for (auto* child : control (editor, param).getParentComponent()->getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && b->getButtonText() == name && found == nullptr) found = b;
+    return *found;
+}
+
 /** Counts the gestures that the host hears of. */
 struct Gestures : juce::AudioProcessorParameter::Listener
 {
@@ -256,6 +280,129 @@ TEST_CASE ("editor: Sync decides between a note length and a time, and only one 
             CHECK (control (*editor, c.division).isVisible() == (sync > 0.5f));
             CHECK (control (*editor, c.time).isVisible() == (sync < 0.5f));
         }
+}
+
+TEST_CASE ("editor: linked amp envelopes are one panel, whichever part is chosen")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    juce::Button *partA = nullptr, *partB = nullptr;
+    forEach<juce::Button> (*editor, [&] (juce::Button& b) { if (b.getName() == "Part A") partA = &b; else if (b.getName() == "Part B") partB = &b; });
+    const auto isShown = [&] (int part) { return control (*editor, ampEnvParam (part, AmpDecay)).isShowing() || control (*editor, ampEnvParam (part, AmpDecay)).getParentComponent()->isVisible(); };
+    for (const bool linked : { false, true, false })
+    {
+        synth.setValue (kAmpLinkParam, linked);
+        for (int part = 0; part < 2; ++part)
+        {
+            (part == 0 ? partA : partB)->onClick();
+            CHECK (isShown (0) == (linked || part == 0));
+            CHECK (isShown (1) == (! linked && part == 1));
+        }
+    }
+}
+
+TEST_CASE ("editor: only the pulse waves have a width, and their picture shows it")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    const int wave = oscParam (0, OscWave), width = oscWidthParam (0);
+    auto& knob = control (*editor, width);
+    for (int w = 0; w < (int) Wave::Count; ++w)
+    {
+        synth.setValue (wave, (float) w);
+        const bool isPulse = w == (int) Wave::Pulse || w == (int) Wave::HalfPulse || w == (int) Wave::QuarterPulse;
+        CHECK ((knob.getAlpha() >= 1.0f) == isPulse);
+        const auto picture = [&] (float value)
+        {
+            synth.setValue (width, value);
+            auto& c = control (*editor, wave);
+            const auto image = c.createComponentSnapshot (c.getLocalBounds());
+            const juce::Image::BitmapData pixels (image, juce::Image::BitmapData::readOnly);
+            return std::vector<juce::uint8> (pixels.data, pixels.data + pixels.lineStride * pixels.height);
+        };
+        const auto before = picture (0.0f);
+        CHECK ((picture (50.0f) != before) == isPulse);
+        CHECK (picture (0.0f) == before);
+    }
+}
+
+TEST_CASE ("editor: a module is copied with everything that belongs to it, and with nothing else")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    const auto copy = [&] (int from, int to) { copyButton (*editor, from, "C").onClick(); copyButton (*editor, to, "P").onClick(); };
+
+    synth.setValue (oscWidthParam (0), 30.0f);
+    synth.setValue (oscParam (0, OscPan), -20.0f);
+    copy (oscParam (0, OscPan), oscParam (3, OscPan));
+    CHECK_NEAR (synth.getValue (oscWidthParam (3)), 30.0f, 1.0e-3f);
+    CHECK_NEAR (synth.getValue (oscParam (3, OscPan)), -20.0f, 1.0e-3f);
+
+    synth.setValue (kArpSwingParam, 40.0f);
+    synth.setValue (arpParam (ArpGate), 80.0f);
+    copyButton (*editor, arpParam (ArpGate), "C").onClick();
+    synth.setValue (kArpSwingParam, 0.0f);
+    synth.setValue (arpParam (ArpGate), 10.0f);
+    copyButton (*editor, arpParam (ArpGate), "P").onClick();
+    CHECK_NEAR (synth.getValue (kArpSwingParam), 40.0f, 1.0e-3f);
+    CHECK_NEAR (synth.getValue (arpParam (ArpGate)), 80.0f, 1.0e-3f);
+
+    synth.setValue (kAmpLinkParam, 1.0f);
+    synth.setValue (ampEnvParam (0, AmpSustain), 25.0f);
+    copyButton (*editor, ampEnvParam (0, AmpSustain), "C").onClick();
+    synth.setValue (kAmpLinkParam, 0.0f);
+    copyButton (*editor, ampEnvParam (1, AmpSustain), "P").onClick();
+    CHECK_NEAR (synth.getValue (ampEnvParam (1, AmpSustain)), 25.0f, 1.0e-3f);
+    CHECK (synth.getValue (kAmpLinkParam) < 0.5f);
+}
+
+TEST_CASE ("editor: the menu of a control locks it, or all of its module, and the padlock on top lists what is locked")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    const auto& locks = synth.getPresets().getLocks();
+    HeaderBar* header = nullptr;
+    forEach<HeaderBar> (*editor, [&] (HeaderBar& h) { header = &h; });
+    juce::Button* padlock = nullptr;
+    forEach<juce::Button> (*header, [&] (juce::Button& b) { if (b.getButtonText() == "Locks") padlock = &b; });
+    const auto isPadlockShown = [&] { editor->advance (0.02f); return padlock->isVisible(); };
+    const auto menu = [&] (int param) { return control (*editor, param).makeMenu(); };
+    const int volume = oscParam (0, OscVolume), rate = lfoParam (0, LfoRate);
+
+    CHECK (! isPadlockShown());
+    CHECK (choose (menu (volume), "Lock"));
+    CHECK (locks.count() == 1 && locks.isLocked (volume) && isPadlockShown());
+    CHECK (isTicked (menu (volume), "Lock") && ! isTicked (menu (volume), "Lock all of Osc A1"));
+    CHECK (choose (header->makeLocksMenu(), "Osc A1 Volume"));
+    CHECK (locks.count() == 0 && ! isPadlockShown());
+
+    CHECK (choose (menu (volume), "Lock all of Osc A1"));
+    CHECK (locks.count() == kOscStride + 1 && locks.isLocked (oscWidthParam (0)) && isTicked (menu (oscWidthParam (0)), "Lock all of Osc A1"));
+    CHECK (! choose (header->makeLocksMenu(), "Osc A1 Volume")); // one line for all of it
+    CHECK (choose (header->makeLocksMenu(), "Osc A1"));
+    CHECK (locks.count() == 0);
+
+    // A rate shows one of its two values, and so does the list
+    for (const bool synced : { false, true })
+    {
+        synth.setValue (lfoParam (0, LfoSync), synced);
+        CHECK (choose (menu (synced ? lfoParam (0, LfoDivision) : rate), "Lock"));
+        CHECK (locks.count() == 3);
+        int lines = 0;
+        const auto list = header->makeLocksMenu();
+        for (juce::PopupMenu::MenuItemIterator it (list); it.next();) lines += it.getItem().isTicked;
+        CHECK (lines == 1);
+        CHECK (choose (list, paramInfo (synced ? lfoParam (0, LfoDivision) : rate).name));
+        CHECK (locks.count() == 0);
+    }
+
+    // While they are linked, the envelope of both parts is one module
+    synth.setValue (kAmpLinkParam, 1.0f);
+    CHECK (choose (menu (kAmpLinkParam), "Lock all of Amp Env A+B"));
+    CHECK (locks.count() == 5 && locks.isLocked (ampEnvParam (0, AmpAttack)) && ! locks.isLocked (ampEnvParam (1, AmpAttack)));
+    CHECK (choose (menu (volume), "Lock"));
+    CHECK (choose (header->makeLocksMenu(), "Unlock everything"));
+    CHECK (locks.count() == 0);
 }
 
 TEST_CASE ("editor: wheel, swipe and clicks change a control as the manual says")
@@ -491,6 +638,29 @@ TEST_CASE ("editor: controls stay inside their panel")
             CHECK (false);
         }
     });
+}
+
+TEST_CASE ("editor: controls do not lie on top of each other")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    std::set<juce::Component*> parents;
+    forEach<ParamControl> (*editor, [&] (ParamControl& c) { parents.insert (c.getParentComponent()); });
+    for (const float sync : { 0.0f, 1.0f })
+    {
+        for (const auto& t : kSyncedTimes) synth.setValue (t.sync, sync);
+        for (auto* parent : parents)
+            for (int i = 0; i < parent->getNumChildComponents(); ++i)
+                for (int j = 0; j < i; ++j)
+                {
+                    const auto *a = parent->getChildComponent (i), *b = parent->getChildComponent (j);
+                    if (! a->isVisible() || ! b->isVisible() || a->getBounds().contains (b->getBounds()) || b->getBounds().contains (a->getBounds())) continue;
+                    // The square around a ring may reach into that of the next one
+                    const auto common = a->getBounds().getIntersection (b->getBounds());
+                    if (juce::jmin (common.getWidth(), common.getHeight()) > 6) INFO ("%s on %s: %s", a->getTitle().toRawUTF8(), b->getTitle().toRawUTF8(), common.toString().toRawUTF8());
+                    CHECK (juce::jmin (common.getWidth(), common.getHeight()) <= 6);
+                }
+    }
 }
 
 TEST_CASE ("editor: draws at every size, with sound, and survives being closed and opened")

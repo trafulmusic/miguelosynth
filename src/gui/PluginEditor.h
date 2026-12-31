@@ -118,6 +118,7 @@ private:
     juce::Image peel; // the background at the current pixel size
     double lastFrame = 0.0;
     juce::ScopedMessageBox box; // goes away with the window
+    ParamWatcher linkWatcher;
     int selectedPart = 0;
     struct { int width = 0, height = 0; float wait = 0.0f, tellAfter = 0.0f; } wish; // another size within the waiting time means that the host refuses
     struct { int width = 0, height = 0; float after = 0.0f; } retry; // ask the host for this size after so many seconds

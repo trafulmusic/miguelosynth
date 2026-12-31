@@ -20,8 +20,11 @@ private:
 /** One cycle of every oscillator wave, taken from the oscillator itself. */
 struct WaveShapes
 {
+    using Shape = std::array<float, 128>;
     WaveShapes();
-    std::array<std::array<float, 128>, (size_t) Wave::Count> shapes {};
+    /** A pulse can have any width, -1..1. */
+    static Shape draw (Wave, float width);
+    std::array<Shape, (size_t) Wave::Count> shapes {};
 };
 
 /** One period (or a typical stretch, for the random ones) of every LFO wave. */
@@ -35,7 +38,7 @@ struct LfoShapes
 class WaveSelector : public ValueBox
 {
 public:
-    using ValueBox::ValueBox;
+    WaveSelector (GuiContext&, int paramIndex, juce::Colour accent);
     void paint (juce::Graphics&) override;
 
 protected:
@@ -43,6 +46,8 @@ protected:
 
 private:
     const juce::SharedResourcePointer<WaveShapes> waves {};
+    const int widthParam;
+    ParamWatcher watcher;
 };
 
 /** The LFO shape drawn small next to its name. */

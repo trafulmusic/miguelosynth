@@ -42,6 +42,13 @@ ParamControl::ParamControl (GuiContext& c, int paramIndex, juce::Colour accentCo
     setTitle (juce::String (getInfo().name));
     setRepaintsOnMouseActivity (true);
     attachment.sendInitialUpdate();
+    context.controls.push_back (this);
+}
+
+ParamControl::~ParamControl()
+{
+    if (dragging) attachment.endGesture(); // the window was closed in mid-drag
+    std::erase (context.controls, this);
 }
 
 void ParamControl::beginEdit()
@@ -168,7 +175,7 @@ void ParamControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
 }
 
 //==============================================================================
-void ParamControl::showMenu()
+juce::PopupMenu ParamControl::makeMenu()
 {
     auto& midi = context.processor.getMidiMap();
     const int cc = midi.getCcFor (index);
@@ -190,6 +197,24 @@ void ParamControl::showMenu()
     });
     menu.addItem (cc >= 0 ? "Forget MIDI CC " + juce::String (cc) : juce::String ("No MIDI CC assigned"), cc >= 0, false,
                   [safe] { if (safe) safe->context.processor.getMidiMap().clear (safe->index); });
+    if (getInfo().inPreset)
+    {
+        const auto& locks = context.processor.getPresets().getLocks();
+        auto addLock = [&] (const juce::String& text, const std::vector<int>& params)
+        {
+            const bool isLocked = std::all_of (params.begin(), params.end(), [&locks] (int i) { return locks.isLocked (i); });
+            menu.addItem (text, true, isLocked, [safe, params, isLocked]
+            {
+                if (safe == nullptr) return;
+                safe->context.processor.getPresets().setLocked (params, ! isLocked);
+                if (safe->context.onMessage) safe->context.onMessage (isLocked ? "Unlocked" : "Locked: other presets leave it alone");
+            });
+        };
+        menu.addSeparator();
+        addLock ("Lock", { index });
+        if (const auto section = sectionOf (index, context.processor.getValue (kAmpLinkParam) >= 0.5f); section.params.size() > 1)
+            addLock ("Lock all of " + juce::String (section.name), section.params);
+    }
 
     if (auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
         if (auto* host = editor->getHostContext())
@@ -204,8 +229,10 @@ void ParamControl::showMenu()
             }
 
     menu.setLookAndFeel (&getLookAndFeel());
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent));
+    return menu;
 }
+
+void ParamControl::showMenu() { makeMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent)); }
 
 void ParamControl::typeValue()
 {
@@ -237,20 +264,58 @@ void ParamControl::typeValue()
     valueEditor->onFocusLost = [close] { close (false); };
 }
 
+//==============================================================================
+void ParamControl::showLock (bool shouldShow)
+{
+    if (std::exchange (locked, shouldShow) != shouldShow) repaint();
+}
+
+juce::Rectangle<float> ParamControl::placeForLock() const
+{
+    return juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) getWidth() - 4.0f, 4.5f });
+}
+
+void ParamControl::paintOverChildren (juce::Graphics& g)
+{
+    if (! locked) return;
+    const auto place = placeForLock();
+    const auto padlock = place.withSizeKeepingCentre (place.getWidth(), 1.2f * place.getHeight());
+    g.setColour (colours::ink);
+    g.fillRoundedRectangle (padlock.expanded (1.5f), 2.0f);
+    drawPadlock (g, padlock, colours::cream);
+}
+
 std::unique_ptr<juce::AccessibilityHandler> ParamControl::createAccessibilityHandler()
 {
-    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::slider, juce::AccessibilityActions(),
+    // Not every system offers the menu of something that is no menu button, but all of them can press
+    auto openMenu = [this] { showMenu(); };
+    return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::slider,
+                                                         juce::AccessibilityActions().addAction (juce::AccessibilityActionType::showMenu, openMenu).addAction (juce::AccessibilityActionType::press, openMenu),
                                                          juce::AccessibilityHandler::Interfaces { std::make_unique<ParamValueInterface> (*this, [this] (float v) { setValueAsGesture (v); }) });
 }
 
 //==============================================================================
+juce::Rectangle<float> Knob::getRing() const
+{
+    const auto area = getLocalBounds().toFloat().withTrimmedBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
+    const float size = juce::jmin (area.getWidth(), area.getHeight());
+    return area.withSizeKeepingCentre (size, size);
+}
+
+/** In the gap at the bottom of the ring. */
+juce::Rectangle<float> Knob::placeForLock() const
+{
+    const auto ring = getRing();
+    const float width = juce::jlimit (5.0f, 8.0f, 0.16f * ring.getWidth());
+    return juce::Rectangle<float> (width, width).withCentre ({ ring.getCentreX(), juce::jmin (ring.getBottom() - 0.45f * width, (float) getHeight() - 0.6f * width - 1.5f) });
+}
+
 void Knob::paint (juce::Graphics& g)
 {
     const bool hot = isBeingEdited() || isMouseOver();
-    auto area = getLocalBounds().toFloat();
-    const auto captionArea = area.removeFromBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
-    const float size = juce::jmin (area.getWidth(), area.getHeight());
-    const auto centre = area.getCentre();
+    const auto captionArea = getLocalBounds().toFloat().removeFromBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
+    const float size = getRing().getWidth();
+    const auto centre = getRing().getCentre();
 
     const float stroke = juce::jmax (2.2f, size * 0.065f);
     const float ring = size * 0.5f - stroke * 0.5f - 0.5f;
@@ -379,6 +444,18 @@ void Switch::clicked (const juce::MouseEvent&)
     setValueAsGesture (getValue() < 0.5f ? 1.0f : 0.0f);
 }
 
+juce::Rectangle<float> Switch::getLamp() const
+{
+    const float d = juce::jmin (11.0f, (float) getHeight() - 3.0f);
+    return juce::Rectangle<float> (d, d).withCentre ({ d * 0.5f + 2.0f, 0.5f * (float) getHeight() });
+}
+
+/** On the edge of the lamp, for the caption may need all of the rest. */
+juce::Rectangle<float> Switch::placeForLock() const
+{
+    return pill ? ParamControl::placeForLock() : juce::Rectangle<float> (5.0f, 5.0f).withCentre (getLamp().getTopRight().translated (-0.5f, 1.5f));
+}
+
 void Switch::paint (juce::Graphics& g)
 {
     const bool on = getValue() >= 0.5f, hot = isMouseOver();
@@ -393,8 +470,7 @@ void Switch::paint (juce::Graphics& g)
         return;
     }
 
-    const float d = juce::jmin (11.0f, area.getHeight() - 3.0f);
-    const auto lamp = juce::Rectangle<float> (d, d).withCentre ({ area.getX() + d * 0.5f + 2.0f, area.getCentreY() });
+    const auto lamp = getLamp();
     if (on)
     {
         g.setColour (accent.withAlpha (0.28f));
@@ -404,7 +480,7 @@ void Switch::paint (juce::Graphics& g)
     g.fillEllipse (lamp);
     g.setColour (on ? accent.brighter (0.4f) : (hot ? accent.withAlpha (0.8f) : colours::inkLine));
     g.drawEllipse (lamp, 1.2f);
-    drawLabel (g, caption, area.withTrimmedLeft (d + 8.0f), FontWeight::Medium, 12.0f, on || hot ? colours::cream : colours::creamDim, juce::Justification::centredLeft);
+    drawLabel (g, caption, area.withTrimmedLeft (lamp.getWidth() + 8.0f), FontWeight::Medium, 12.0f, on || hot ? colours::cream : colours::creamDim, juce::Justification::centredLeft);
 }
 
 //==============================================================================

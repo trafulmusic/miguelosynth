@@ -123,6 +123,7 @@ public:
         category.setSelectedItemIndex (index >= 0 ? index : PresetLibrary::getCategories().size() - 1);
         replace.setVisible (false);
         message.clear();
+        note = presets.doLocksChangeSound() ? "Locked controls are saved as they sound now" : juce::String();
         setVisible (true);
         toFront (true);
         name.grabKeyboardFocus();
@@ -134,7 +135,7 @@ public:
         g.fillAll (juce::Colours::black.withAlpha (0.45f));
         drawPanel (g, box().toFloat());
         drawTitlePill (g, "SAVE PRESET", box().getTopLeft().toFloat() + juce::Point<float> (16.0f, 14.0f), colours::banana, 22.0f);
-        drawLabel (g, message, box().removeFromBottom (78).removeFromTop (22).toFloat(), FontWeight::Medium, 14.0f, colours::partB);
+        drawLabel (g, message.isEmpty() ? note : message, box().removeFromBottom (78).removeFromTop (22).toFloat(), FontWeight::Medium, 14.0f, message.isEmpty() ? colours::creamDim : colours::partB);
     }
 
     void resized() override
@@ -191,7 +192,7 @@ private:
     juce::ComboBox category, where;
     juce::StringArray places;       // the banks in `where`, empty = the single ones
     TinyButton ok { "Save" }, cancel { "Cancel" }, replace { "Replace" };
-    juce::String message;
+    juce::String message, note;
 };
 
 //==============================================================================

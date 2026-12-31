@@ -64,6 +64,20 @@ juce::Rectangle<float> drawTitlePill (juce::Graphics& g, const juce::String& tex
     return r;
 }
 
+void drawPadlock (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
+{
+    const auto body = r.removeFromBottom (0.58f * r.getHeight());
+    const float line = juce::jmax (1.0f, 0.17f * r.getWidth()), radius = 0.5f * (0.76f * r.getWidth() - line);
+    juce::Path shackle;
+    shackle.addCentredArc (r.getCentreX(), r.getY() + 0.5f * line + radius, radius, radius, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+    shackle.lineTo (r.getCentreX() + radius, body.getY() + 0.5f);
+    shackle.startNewSubPath (r.getCentreX() - radius, r.getY() + 0.5f * line + radius);
+    shackle.lineTo (r.getCentreX() - radius, body.getY() + 0.5f);
+    g.setColour (colour);
+    g.strokePath (shackle, juce::PathStrokeType (line));
+    g.fillRoundedRectangle (body, 0.16f * r.getWidth());
+}
+
 void drawBananaSlice (juce::Graphics& g, juce::Point<float> c, float radius, float angle, float brightness)
 {
     auto disc = [&] (float r) { return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (c); };

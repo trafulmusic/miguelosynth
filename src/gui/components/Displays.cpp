@@ -37,25 +37,31 @@ void strokeGlow (juce::Graphics& g, const juce::Path& p, juce::Colour c, float w
 WaveShapes::WaveShapes()
 {
     UnisonOscillator::initialiseTables();
-    for (size_t w = 0; w < shapes.size(); ++w)
+    for (size_t w = 0; w < shapes.size(); ++w) shapes[w] = draw ((Wave) w, 0.0f);
+}
+
+WaveShapes::Shape WaveShapes::draw (Wave wave, float width)
+{
+    Shape shape {};
+    Rng rng;
+    UnisonOscillator osc;
+    osc.start (true, 0.0f, rng);
+    OscBlock block;
+    block.wave = wave;
+    block.width = width;
+    block.freqHz = 100.0f;
+    std::array<float, 32> right;
+    for (size_t i = 0; i < shape.size(); i += right.size())
     {
-        auto& shape = shapes[w];
-        Rng rng;
-        UnisonOscillator osc;
-        osc.start (true, 0.0f, rng);
-        OscBlock block;
-        block.wave = (Wave) w;
-        block.freqHz = 100.0f;
-        std::array<float, 32> right;
-        for (size_t i = 0; i < shape.size(); i += right.size())
-        {
-            right.fill (0.0f);
-            osc.process (block, shape.data() + i, right.data(), (int) right.size(), 100.0 * (double) shape.size(), 45.0 * (double) shape.size());
-        }
-        const auto range = juce::FloatVectorOperations::findMinAndMax (shape.data(), shape.size());
-        if (const float peak = juce::jmax (range.getEnd(), -range.getStart()); peak > 1.2f) // the noise
-            for (auto& x : shape) x /= peak;
+        right.fill (0.0f);
+        osc.process (block, shape.data() + i, right.data(), (int) right.size(), 100.0 * (double) shape.size(), 45.0 * (double) shape.size());
     }
+    // Only the noise and the narrow pulses are higher than the picture
+    const auto range = juce::FloatVectorOperations::findMinAndMax (shape.data(), shape.size());
+    const float low = UnisonOscillator::lowPart (wave, width), highest = juce::jmax (range.getEnd(), -range.getStart());
+    const float height = low > 0.0f ? 2.0f * juce::jmax (low, 1.0f - low) : highest > 1.2f ? highest : 1.0f;
+    for (auto& x : shape) x /= height;
+    return shape;
 }
 
 LfoShapes::LfoShapes()
@@ -80,6 +86,12 @@ ParamWatcher::ParamWatcher (MigueloProcessor& p, std::initializer_list<int> indi
 }
 
 //==============================================================================
+WaveSelector::WaveSelector (GuiContext& c, int paramIndex, juce::Colour accentColour)
+    : ValueBox (c, paramIndex, accentColour), widthParam (oscWidthParam ((paramIndex - kOscBase) / kOscStride)),
+      watcher (c.processor, { widthParam }, [this] { repaint(); })
+{
+}
+
 void WaveSelector::clicked (const juce::MouseEvent& e)
 {
     if (e.position.y < (float) getHeight() - 17.0f) { ValueBox::clicked (e); return; }
@@ -105,7 +117,10 @@ void WaveSelector::paint (juce::Graphics& g)
     const auto plot = area.reduced (9.0f, 8.0f);
     g.setColour (colours::inkLight);
     g.fillRect (plot.withSizeKeepingCentre (plot.getWidth(), 1.0f));
-    strokeGlow (g, shapePath (waves->shapes[(size_t) getValue()], plot), hot ? accent.brighter (0.2f) : accent, 1.8f);
+    const auto wave = (Wave) (int) getValue();
+    const float width = 0.01f * context.processor.getValue (widthParam);
+    const bool isStored = juce::exactlyEqual (width, 0.0f) || UnisonOscillator::lowPart (wave, width) <= 0.0f;
+    strokeGlow (g, shapePath (isStored ? waves->shapes[(size_t) wave] : WaveShapes::draw (wave, width), plot), hot ? accent.brighter (0.2f) : accent, 1.8f);
 }
 
 void LfoWaveSelector::paint (juce::Graphics& g)

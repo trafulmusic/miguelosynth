@@ -510,8 +510,9 @@ public:
         add<ValueBox> ({ 296, 8, 58, 40 }, arpParam (ArpOctaves), accent);
         add<ValueBox> ({ 360, 8, 58, 40 }, arpParam (ArpWrap), accent);
         add<ValueBox> ({ 424, 8, 88, 40 }, arpParam (ArpVelocityMode), accent);
+        add<Knob> ({ 518, 2, 46, 58 }, kArpSwingParam, accent).setTooltip ("Every second step comes later. 66 % is a triplet feel");
         const auto& info = pageInfo (FxPanel::Arp);
-        addCopyPaste (info.tab, info.firstParam, info.numParams, { 640, 8 });
+        addCopyPaste (info.tab, info.firstParam, info.numParams, { 640, 8 }, {}, kArpSwingParam);
         for (int half = 0; half < 2; ++half)
             addCopyPaste ("steps", arpStepParam (half * kNumArpSteps / 2, 0), kNumArpSteps / 2 * kStepStride, { 346 + half * 288, 49 }, half == 0 ? "Steps 1-8" : "Steps 9-16");
         showTimeControl();

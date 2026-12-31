@@ -23,6 +23,7 @@ struct GuiContext
 
     MigueloProcessor& processor;
     juce::Component* menuParent = nullptr; // menus inside the scaled window grow and shrink with it
+    std::vector<ParamControl*> controls;   // all that there are
 
     /** The mouse has come over a control. */
     std::function<void (const ParamControl&)> onHover;
@@ -41,7 +42,7 @@ class ParamControl : public juce::Component,
 {
 public:
     ParamControl (GuiContext&, int paramIndex, juce::Colour accent = colours::banana);
-    ~ParamControl() override { if (dragging) attachment.endGesture(); } // the window was closed in mid-drag
+    ~ParamControl() override;
 
     int getParamIndex() const                 { return index; }
     const ParamInfo& getInfo() const          { return paramInfo (index); }
@@ -53,6 +54,10 @@ public:
     /** Replaces the caption from the parameter table; an empty string hides it. */
     void setCaption (const juce::String& text) { caption = text; repaint(); }
     const juce::String& getCaption() const    { return caption; }
+    /** A small padlock on it: loading another sound leaves it alone. */
+    void showLock (bool);
+    /** What the right mouse button offers. */
+    juce::PopupMenu makeMenu();
 
     void mouseEnter (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -61,6 +66,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void paintOverChildren (juce::Graphics&) override;
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
 protected:
@@ -68,6 +74,8 @@ protected:
     virtual void valueChanged() { repaint(); }
     /** Plain click without dragging. Default: nothing. */
     virtual void clicked (const juce::MouseEvent&) {}
+    /** A square. Default: in the top right corner. */
+    virtual juce::Rectangle<float> placeForLock() const;
 
     void setPosition (float normalised);      // one step of a drag, call between begin and end
     void setValueAsGesture (float realValue); // a complete, undoable change
@@ -90,7 +98,7 @@ private:
     float wheelTravel = 0.0f;
     juce::uint32 lastWheelTime = 0;
     juce::Point<float> lastDrag;
-    bool dragging = false;
+    bool dragging = false, locked = false;
     std::unique_ptr<juce::TextEditor> valueEditor;
     juce::ParameterAttachment attachment;
 };
@@ -104,6 +112,12 @@ public:
     using ParamControl::ParamControl;
     void paint (juce::Graphics&) override;
     static constexpr int kCaptionHeight = 15;
+
+protected:
+    juce::Rectangle<float> placeForLock() const override;
+
+private:
+    juce::Rectangle<float> getRing() const;  // the square around it
 };
 
 /** Vertical fader with a thin track, for envelopes and steps. Caption underneath. */
@@ -140,8 +154,10 @@ public:
 
 protected:
     void clicked (const juce::MouseEvent&) override;
+    juce::Rectangle<float> placeForLock() const override;
 
 private:
+    juce::Rectangle<float> getLamp() const;
     const bool pill;
 };
 

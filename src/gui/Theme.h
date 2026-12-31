@@ -51,6 +51,9 @@ void drawWell (juce::Graphics&, juce::Rectangle<float>, float cornerSize = 8.0f)
 /** A module title: ink lettering on an accent-coloured pill. Returns the pill's bounds. */
 juce::Rectangle<float> drawTitlePill (juce::Graphics&, const juce::String&, juce::Point<float> topLeft, juce::Colour accent, float height = 18.0f);
 
+/** Fills the rectangle, which should be a little higher than wide. */
+void drawPadlock (juce::Graphics&, juce::Rectangle<float>, juce::Colour);
+
 /** A banana slice seen from above, turned by angle (radians): peel, flesh, seeds and pointer. */
 void drawBananaSlice (juce::Graphics&, juce::Point<float> centre, float radius, float angle, float brightness = 1.0f);
 
