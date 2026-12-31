@@ -257,18 +257,22 @@ TEST_CASE ("automation: a line goes from corner to corner, also after a while an
 
 TEST_CASE ("automation: a flat part of a curve tells whether the points are its samples or the corners of its lines")
 {
-    for (const int first : { 384, 400 }) // only samples come at equal distances
+    auto areSamples = [] (int time, float position)
     {
         HostAutomation automation;
         automation.prepare (576);
-        for (const int time : { first, 448 }) automation.add (volume, time, 0.5f, false);
+        for (const int t : { time, 448 }) automation.add (volume, t, 0.5f, false);
         automation.makeMoves (512);
-        automation.add (volume, 0, 0.5f, false);
+        automation.add (volume, 0, position, false);
         automation.add (volume, 64, 0.55f, false);
         automation.makeMoves (512);
         const auto& last = automation.getMoves().back();
-        CHECK (first == 384 ? last.start == 64 && last.end == 128 : last.start == 0 && last.end == 65);
-    }
+        CHECK (last.start == 64 ? last.end == 128 : last.start == 0 && last.end == 65);
+        return last.start == 64;
+    };
+    CHECK (areSamples (384, 0.5f)); // at equal distances
+    CHECK (! areSamples (400, 0.5f));
+    CHECK (areSamples (400, 0.51f)); // a line that is not flat would have had a point at the end of the block
 }
 
 TEST_CASE ("automation: a song starts where its automation is, not where that was at the end")
@@ -296,6 +300,15 @@ TEST_CASE ("automation: a song starts where its automation is, not where that wa
                 CHECK_GT (rms (same, 512), 0.001);
                 CHECK_LT (largestDifference (play (1.0f), same, 512), 1.0e-6);
             }
+    auto start = [] (float end)
+    {
+        Rig rig;
+        rig.synth.reset();
+        rig.send (mixerParam (MixMain), { { 0, 0.5f }, { 511, end } });
+        rig.play (512, at (0, note));
+        return rig.sound;
+    };
+    CHECK_NEAR (gainAt (start (0.9f), start (0.5f), 40), 1.0, 0.05); // where its line starts, not where that ends
 }
 
 TEST_CASE ("automation: what jumps in silence is there when the note comes, also in the first block")
