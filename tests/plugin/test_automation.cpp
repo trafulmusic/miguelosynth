@@ -214,6 +214,21 @@ TEST_CASE ("automation: a jump is heard at its sample")
         }
 }
 
+TEST_CASE ("automation: a jump does not wait for the lines of other parameters")
+{
+    auto play = [] (float end)
+    {
+        Rig rig;
+        rig.play (1024, at (0, note));
+        rig.send (filterParam (0, FltReso), { { 690, 0.5f }, { 1023, 0.1f } }); // where one bar goes over into the next, say
+        rig.send (volume, { { 689, 1.0f }, { 690, end } });
+        rig.play (1024);
+        return rig.sound;
+    };
+    const int first = firstDifference (play (0.2f), play (1.0f), 1024);
+    CHECK (first >= 690 && first < 698);
+}
+
 TEST_CASE ("automation: the first step of all is heard at its sample, also one to the bottom")
 {
     auto play = [] (bool hasStep)

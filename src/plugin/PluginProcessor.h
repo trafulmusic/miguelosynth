@@ -146,7 +146,7 @@ private:
     juce::uint32 lastMidiMove = 0;
     HostAutomation hostAutomation;
     size_t nextMove = 0; // of those of hostAutomation
-    int playedTo = 0, lastCut = 0; // samples of the block. The cut is one that automation has made
+    int playedTo = 0, lastCut = 0; // samples of the block. The cut is one for a jump
     bool isFirstBlock = true;      // since prepareToPlay() or a reset
     Vst3Programs vst3Programs { hostAutomation };
     std::atomic<int> pendingProgram { -1 };

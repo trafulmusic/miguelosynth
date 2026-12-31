@@ -332,9 +332,12 @@ void MigueloProcessor::playUntil (int end, float* left, float* right) noexcept
         }
         if (playedTo >= end) return;
 
-        // Some hosts send a point for every sample, and pieces that are shorter than a control block would cost too much
-        const int next = nextMove == moves.size() ? end : juce::jmin (end, juce::jmax (moves[nextMove].start, lastCut + kControlBlock));
-        if (next < end) lastCut = next;
+        // Some hosts send a jump for every sample, and pieces that are shorter than a control block would cost too much. Lines start on a
+        // grid of such blocks. They do not count: at a new bar one parameter jumps where the line of another one starts, together with a note
+        const int start = nextMove == moves.size() ? end : moves[nextMove].start;
+        const bool isOnGrid = start % kControlBlock == 0;
+        const int next = juce::jmin (end, isOnGrid ? start : juce::jmax (start, lastCut + kControlBlock));
+        if (next < end && ! isOnGrid) lastCut = next;
         if (left != nullptr) engine.process (left + playedTo, right + playedTo, next - playedTo);
         playedTo = next;
     }
