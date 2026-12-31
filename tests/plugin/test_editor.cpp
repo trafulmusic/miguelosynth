@@ -1768,6 +1768,14 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
         const auto* name = field (isSearch ? "Search" : "Name");
         CHECK (name != nullptr && name->hasKeyboardFocus (true));
     }
+    juce::ComboBox* category = nullptr;
+    forEach<juce::ComboBox> (*browser.browser, [&] (juce::ComboBox& b) { if (b.getTitle() == "Category") category = &b; });
+    screen.click (*category, { 20.0f, 10.0f });
+    CHECK (screen.comesTrue ([] { return juce::Component::getCurrentlyModalComponent() != nullptr; }));
+    screen.click (*field ("Name"), { 20.0f, 10.0f });
+    CHECK (screen.comesTrue ([] { return juce::Component::getCurrentlyModalComponent() == nullptr; }));
+    screen.rest();
+    CHECK (field ("Name")->hasKeyboardFocus (true));
     browser.button ("Cancel").triggerClick();
     screen.rest();
 

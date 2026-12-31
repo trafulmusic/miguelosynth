@@ -93,13 +93,13 @@ private:
     Filter shown;                   // what the list was made with
     std::unique_ptr<CategoryList> categories;
     std::unique_ptr<SaveForm> form;
-    /** Says when its menu is gone, whether something was chosen or not, and who had the keyboard then. */
-    struct BankSelector : juce::ComboBox
+    /** If a click in a field closes its menu, the keyboard goes to that field. */
+    struct Selector : juce::ComboBox
     {
         void showPopup() override;
-        std::function<void (juce::Component*)> onMenuClosed;
+        std::function<void()> onMenuClosed; // in any other case, whether something was chosen or not
     };
-    BankSelector bankSelector;
+    Selector bankSelector;
     /** Leaves the up and down keys to the list. */
     struct SearchField : juce::TextEditor
     {

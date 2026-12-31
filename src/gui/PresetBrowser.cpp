@@ -192,7 +192,7 @@ private:
 
     PresetBrowser& browser;
     juce::TextEditor name, author, comment;
-    juce::ComboBox category, where;
+    Selector category, where;
     juce::StringArray places;       // the banks in `where`, empty = the single ones
     TinyButton ok { "Save" }, cancel { "Cancel" }, replace { "Replace" };
     juce::String message, note;
@@ -301,13 +301,7 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     {
         if (const int i = bankSelector.getSelectedItemIndex(); juce::isPositiveAndBelow (i, (int) banks.size())) selectBank (banks[(size_t) i]);
     };
-    bankSelector.onMenuClosed = [this] (juce::Component* clicked)
-    {
-        if (! isShowing()) return;
-        // The arrow keys are for its sounds now, unless the menu went away because of a click in a field
-        if (clicked != nullptr && clicked != &bankSelector && isParentOf (clicked)) clicked->grabKeyboardFocus();
-        else                                                                        list.grabKeyboardFocus();
-    };
+    bankSelector.onMenuClosed = [this] { if (isShowing() && ! form->isVisible()) list.grabKeyboardFocus(); }; // the arrow keys are for its sounds now
     bankSelector.setTitle ("Bank");
 
     addAndMakeVisible (*categories);
@@ -335,13 +329,17 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     setWantsKeyboardFocus (true);
 }
 
-void PresetBrowser::BankSelector::showPopup()
+void PresetBrowser::Selector::showPopup()
 {
     ComboBox::showPopup();
-    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([safe = SafePointer<BankSelector> (this)] (int)
+    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([safe = SafePointer<Selector> (this)] (int)
     {
         // Next the box itself takes the keyboard, whoever has it
-        juce::MessageManager::callAsync ([safe, focused = SafePointer<Component> (getCurrentlyFocusedComponent())] { if (safe != nullptr) safe->onMenuClosed (focused); });
+        juce::MessageManager::callAsync ([safe, field = SafePointer<Component> (dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()))]
+        {
+            if (field != nullptr)                                      field->grabKeyboardFocus();
+            else if (safe != nullptr && safe->onMenuClosed != nullptr) safe->onMenuClosed();
+        });
     }));
 }
 
