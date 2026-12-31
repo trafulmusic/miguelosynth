@@ -39,23 +39,25 @@ ModConnection connectionAt (int place, const ParamValues& values)
 std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSettings& s)
 {
     // One source can go to a destination from several places, and what it adds there can cancel out: first the sum of its amounts
-    std::array<std::array<float, (size_t) ModSource::Count>, (size_t) ModDest::Count> amounts {};
+    using Amounts = std::array<float, (size_t) ModSource::Count>;
+    std::array<Amounts, (size_t) ModDest::Count> amounts {};
     for (int i = 0; i < s.numRoutes; ++i)
     {
         const auto& r = s.routes[(size_t) i];
         amounts[(size_t) r.dest][(size_t) r.source] += r.amount;
     }
+    const std::array<Amounts, 2> gains { amounts[(size_t) ModDest::Lfo1Gain], amounts[(size_t) ModDest::Lfo2Gain] };
+    constexpr auto lfo1 = (size_t) ModSource::Lfo1, lfo2 = (size_t) ModSource::Lfo2;
 
     auto keyTrack = [] (float note) { return (note - 9.0f) / (12.0f * kModOctaves); };
     std::array<ModRange, (size_t) ModSource::Count> sources;
     sources.fill ({ 0.0f, 1.0f });
     sources[(size_t) ModSource::KeyTrack] = { keyTrack (0.0f), keyTrack (127.0f) };
     sources[(size_t) ModSource::PitchBend] = sources[(size_t) ModSource::NoteRandom] = { -1.0f, 1.0f };
-    sources[(size_t) ModSource::Lfo1] = sources[(size_t) ModSource::Lfo2] = {};
+    sources[lfo1] = sources[lfo2] = {};
 
-    auto total = [&] (ModDest dest)
+    auto total = [&sources] (const Amounts& row)
     {
-        const auto& row = amounts[(size_t) dest];
         ModRange sum;
         for (size_t i = 0; i < row.size(); ++i)
         {
@@ -77,8 +79,8 @@ std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSetti
         for (size_t l = 0; l < 2; ++l)
         {
             const auto& lfo = s.lfo[l];
-            auto& range = sources[(size_t) ModSource::Lfo1 + l];
-            const auto gain = round == patience && range.low < range.high ? widest : total (l == 0 ? ModDest::Lfo1Gain : ModDest::Lfo2Gain);
+            auto& range = sources[lfo1 + l];
+            const auto gain = round == patience && range.low < range.high ? widest : total (gains[l]);
             const auto [low, high] = std::minmax ({ lfo.output (-1.0f, gain.low), lfo.output (1.0f, gain.low),
                                                     lfo.output (-1.0f, gain.high), lfo.output (1.0f, gain.high) });
             auto differs = [] (float now, float before) { return std::fabs (now - before) > 1.0e-5f * std::fabs (now); };
@@ -87,8 +89,38 @@ std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSetti
         }
     }
 
+    bool isLimited = false;
+    for (size_t l = 0; l < 2; ++l)
+    {
+        const auto& lfo = s.lfo[l];
+        const float wave = lfo.offset < 0.0f ? -1.0f : 1.0f; // the end that is never 0
+        const auto gain = total (gains[l]);
+        isLimited = isLimited || std::fabs (lfo.output (wave, gain.high) - lfo.output (wave, gain.low) - (wave + lfo.offset) * (gain.high - gain.low)) > 1.0e-4f;
+    }
+
     std::array<ModRange, (size_t) ModDest::Count> ranges;
-    for (size_t d = 0; d < ranges.size(); ++d) ranges[d] = total ((ModDest) d);
+    for (size_t d = 0; d < ranges.size(); ++d)
+    {
+        const auto& direct = amounts[d];
+        ranges[d] = total (direct);
+        if (isLimited || ! (std::fabs (direct[lfo1]) + std::fabs (direct[lfo2]) > 0.0f)) continue;
+
+        // What moves the gain of an LFO may also go where the LFO goes, or move the other gain the opposite way, and so take back
+        // what it adds. With both LFOs at one end or the other of their waves it is all one sum again, unless a gain gets to its limit
+        ModRange ends { widest.high, widest.low };
+        for (const float wave1 : { -1.0f, 1.0f })
+            for (const float wave2 : { -1.0f, 1.0f })
+            {
+                const float still = direct[lfo1] * s.lfo[0].output (wave1, 0.0f) + direct[lfo2] * s.lfo[1].output (wave2, 0.0f);
+                const float through1 = direct[lfo1] * (wave1 + s.lfo[0].offset), through2 = direct[lfo2] * (wave2 + s.lfo[1].offset);
+                auto row = direct;
+                row[lfo1] = row[lfo2] = 0.0f;
+                for (size_t i = 0; i < row.size(); ++i) row[i] += through1 * gains[0][i] + through2 * gains[1][i];
+                const auto sum = total (row);
+                ends = { std::min (ends.low, still + sum.low), std::max (ends.high, still + sum.high) };
+            }
+        ranges[d] = ends;
+    }
     return ranges;
 }
 

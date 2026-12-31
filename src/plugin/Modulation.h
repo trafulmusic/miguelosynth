@@ -23,8 +23,8 @@ struct ModRange { float low = 0.0f, high = 0.0f; };
 
 /** The least and the most that all sources together can add to each destination, in the units of Telemetry::modulation. As there,
     the entries for both parts stay empty: they count in A and in B. It can be more than the knob has left, since only the sum is
-    limited. Every source counts as if it could be at either end at any time, whatever the others do.
-    Never allocates, and takes half a microsecond, or a few if an LFO moves its own gain. */
+    limited. An LFO takes its gain from the block before, so a source that jumps can lead further for a moment, or until the next
+    note if this one ends just then. Never allocates, and takes less than a microsecond, or a few if an LFO moves its own gain. */
 std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSettings&);
 
 /** How far a modulation of 1 turns the knob of a destination, as a share of its whole way. 0 for Pitch, which has no knob.
