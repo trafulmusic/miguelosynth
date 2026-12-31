@@ -218,7 +218,9 @@ void Engine::smoothParams (int n)
             p[k] = target[k];
         else
         {
-            p[k] = normalisedToValue (info, part < 1.0f ? lerp (valueToNormalised (info, p[k]), from, part) + (to - from) : to);
+            // A line that comes back right after a jump does not take the value along, away from both
+            const float before = valueToNormalised (info, p[k]), next = part < 1.0f ? lerp (before, from, part) + (to - from) : to;
+            p[k] = normalisedToValue (info, std::clamp (next, std::min (before, to), std::max (before, to)));
             gliding[(size_t) kept++] = i;
         }
     }

@@ -276,6 +276,33 @@ TEST_CASE ("automation: a line goes from corner to corner, also after a while an
     }
 }
 
+TEST_CASE ("automation: a line that comes back right after a jump does not take the value further than it was")
+{
+    auto play = [] (float start, const Points& points)
+    {
+        Rig rig;
+        rig.synth.setValue (volume, 100.0f * start);
+        rig.play (1024, at (0, note));
+        if (! points.empty()) rig.send (volume, points);
+        rig.play (1024);
+        rig.play (1024);
+        return rig.sound;
+    };
+    const auto full = play (1.0f, {});
+    for (const auto& [other, isUp] : { std::pair (0.2f, false), std::pair (0.9f, true) })
+        for (const int back : { 100, 250, 400 })
+        {
+            const auto x = play (0.6f, { { 199, 0.6f }, { 200, other }, { 200 + back, 0.6f }, { 1023, 0.6f } });
+            double least = 1.0, most = 0.0;
+            for (size_t t = 1024 + 200; t < 2048 + 512; t += 32)
+            {
+                least = std::min (least, gainAt (x, full, t));
+                most = std::max (most, gainAt (x, full, t));
+            }
+            CHECK (isUp ? least > 0.595 : most < 0.605);
+        }
+}
+
 TEST_CASE ("automation: a flat part of a curve tells whether the points are its samples or the corners of its lines")
 {
     auto areSamples = [] (int time, float position)
