@@ -34,6 +34,7 @@ private:
     void save();
 
     std::array<std::atomic<int>, 128> params {};
+    bool isKnown = false;   // the file has been read, so it may be replaced
     bool isUnsaved = false; // the file could not be written
 };
 

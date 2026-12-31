@@ -54,7 +54,11 @@ juce::File assignmentFile()
 } // namespace
 
 //==============================================================================
-MidiAssignment::MidiAssignment() { load(); }
+MidiAssignment::MidiAssignment()
+{
+    use (factoryAssignment());
+    load();
+}
 
 int MidiAssignment::getCc (int param) const
 {
@@ -87,6 +91,7 @@ void MidiAssignment::clear (int param)
 
 void MidiAssignment::reset()
 {
+    isKnown = true; // or does not matter any more
     isUnsaved = ! assignmentFile().deleteFile(); // no file = factory assignment
     use (factoryAssignment());
 }
@@ -94,8 +99,10 @@ void MidiAssignment::reset()
 void MidiAssignment::load()
 {
     if (isUnsaved) return; // the file is older than what counts here
+    juce::var json;
+    if (readJsonFile (assignmentFile(), json).failed()) return; // what counts here goes on
+    isKnown = true;
     auto found = factoryAssignment();
-    const auto json = juce::JSON::parse (assignmentFile());
     if (const auto* map = json.getProperty ("cc", {}).getDynamicObject())
     {
         found.fill (-1);
@@ -116,6 +123,7 @@ void MidiAssignment::use (const std::array<int, 128>& found)
 
 void MidiAssignment::save()
 {
+    if (! isKnown) return; // the user's assignments are in there, out of reach. This one counts until they can be read
     auto map = std::make_unique<juce::DynamicObject>();
     for (int cc = 0; cc < 128; ++cc)
         if (const int param = getParam (cc); param >= 0)

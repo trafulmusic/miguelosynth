@@ -557,6 +557,63 @@ TEST_CASE ("midi: assignments that cannot be saved count until the host is close
     file.deleteRecursively();
 }
 
+TEST_CASE ("midi: no assignment gets lost when midi-map.json is damaged or out of reach")
+{
+    const int drive = filterParam (0, FltDrive), pan = oscParam (3, OscPan), driveB = filterParam (1, FltDrive);
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
+    const auto elsewhere = file.getSiblingFile ("midi-map elsewhere.json"), damaged = file.getSiblingFile ("midi-map (damaged).json");
+    // It is there but cannot be read, as when another program has it open
+    const auto lock = [&] { CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk()); };
+    const auto unlock = [&] { CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file)); };
+    file.deleteFile();
+    {
+        Rig rig;
+        rig.synth.getMidiMap().assign (drive, 20);
+    }
+    lock();
+    {
+        Rig rig;
+        auto& map = rig.synth.getMidiMap();
+        const int cutoff = filterCtrlParam (FcCutoff);
+        CHECK (paramInfo (cutoff).defaultCC >= 0 && map.getCcFor (cutoff) == paramInfo (cutoff).defaultCC);
+        map.assign (pan, 21);
+        CHECK (map.getCcFor (pan) == 21); // for the time being
+        unlock();
+        map.assign (pan, 22);
+        CHECK (map.getCcFor (pan) == 22 && map.getCcFor (drive) == 20);
+
+        lock(); // now that we know what it holds, a change can wait until it is back
+        map.assign (driveB, 23);
+        unlock();
+        map.assign (pan, 24);
+        CHECK (map.getCcFor (driveB) == 23 && map.getCcFor (pan) == 24 && map.getCcFor (drive) == 20);
+    }
+    lock();
+    {
+        Rig rig;
+        rig.synth.getMidiMap().resetToDefaults(); // whatever it holds
+        unlock();
+        rig.synth.getMidiMap().assign (pan, 25);
+    }
+    {
+        Rig rig;
+        CHECK (rig.synth.getMidiMap().getCcFor (pan) == 25 && rig.synth.getMidiMap().getCcFor (driveB) == paramInfo (driveB).defaultCC);
+    }
+
+    const auto text = file.loadFileAsString(), half = text.substring (0, text.length() / 2);
+    file.replaceWithText (half, false, false, nullptr);
+    {
+        Rig rig;
+        rig.synth.getMidiMap().assign (drive, 20);
+    }
+    CHECK (damaged.loadFileAsString() == half);
+    {
+        Rig rig;
+        CHECK (rig.synth.getMidiMap().getCcFor (drive) == 20);
+    }
+    for (const auto& f : { file, damaged }) f.deleteFile();
+}
+
 TEST_CASE ("midi: hosts that give no song position do not freeze the arpeggiator")
 {
     for (int kind = 0; kind < 4; ++kind)
