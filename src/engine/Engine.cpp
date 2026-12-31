@@ -6,6 +6,29 @@
 
 namespace miguelo
 {
+namespace
+{
+struct Connection { int source, dest, amount; }; // the source is -1 where it is always the same
+
+constexpr auto kConnections = []
+{
+    std::array<Connection, 2 * (2 + 2 + kNumMiscSlots)> all {};
+    size_t n = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        all[n++] = { -1, modEnvParam (i, MenvDest1), modEnvParam (i, MenvAmount1) };
+        all[n++] = { -1, modEnvParam (i, MenvDest2), modEnvParam (i, MenvAmount2) };
+        all[n++] = { -1, lfoParam (i, LfoDest1), lfoParam (i, LfoAmount1) };
+        all[n++] = { -1, lfoParam (i, LfoDest2), lfoParam (i, LfoAmount2) };
+    }
+    for (int row = 0; row < kNumMiscSlots; ++row)
+    {
+        all[n++] = { miscParam (row, MiscSource), miscParam (row, MiscDest1), miscParam (row, MiscAmount1) };
+        all[n++] = { miscParam (row, MiscSource), miscParam (row, MiscDest2), miscParam (row, MiscAmount2) };
+    }
+    return all;
+}();
+} // namespace
 
 //==============================================================================
 void Engine::prepare (double newSampleRate, int)
@@ -93,6 +116,10 @@ void Engine::setParams (const float* values, int samplesToNext)
     for (const auto& v : voices) anySounding = anySounding || v.isActive();
     const bool isFirst = std::exchange (snapParams, false);
 
+    const auto isMade = [this] (const Connection& c) { return (c.source < 0 || p[(size_t) c.source] > 0.0f) && p[(size_t) c.dest] > 0.0f; };
+    std::array<bool, kConnections.size()> wasMade;
+    std::transform (kConnections.begin(), kConnections.end(), wasMade.begin(), isMade);
+
     bool changed = false;
     for (int i = 0; i < kNumParams; ++i)
     {
@@ -115,6 +142,12 @@ void Engine::setParams (const float* values, int samplesToNext)
         }
         else if (p[k] != target[k])
             startGliding (i);
+    }
+    // A new connection comes in from nothing. Nobody has heard yet what was left in its amount, and nobody should on the way
+    for (size_t c = 0; c < kConnections.size(); ++c)
+    {
+        const auto k = (size_t) kConnections[c].amount;
+        if (! wasMade[c] && isMade (kConnections[c]) && p[k] != target[k] && lineLeft[k] == 0) p[k] = 0.0f;
     }
     if (isFirst) { numGliding = 0; lineLeft.fill (0); }
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump

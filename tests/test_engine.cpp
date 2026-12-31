@@ -799,6 +799,35 @@ TEST_CASE ("engine: a switch while a note sounds does not click")
     }
 }
 
+TEST_CASE ("engine: a connection made while a note sounds does not go through what was left in its amount")
+{
+    const auto pitchOf = [] (const Rig& s) { return std::fabs (s.e->telemetry().modulation[(size_t) ModDest::PitchA].load()); };
+    struct Case { int amount, dest, source; };
+    for (const auto& c : { Case { lfoParam (0, LfoAmount1), lfoParam (0, LfoDest1), -1 }, Case { lfoParam (1, LfoAmount2), lfoParam (1, LfoDest2), -1 },
+                           Case { modEnvParam (0, MenvAmount2), modEnvParam (0, MenvDest2), -1 }, Case { modEnvParam (1, MenvAmount1), modEnvParam (1, MenvDest1), -1 },
+                           Case { miscParam (0, MiscAmount1), miscParam (0, MiscDest1), -1 }, Case { miscParam (3, MiscAmount2), miscParam (3, MiscDest2), miscParam (3, MiscSource) } })
+        for (const int wait : { 0, 128 }) // the lists may come a block after the amount
+        {
+            Rig s;
+            for (int l = 0; l < 2; ++l) { s[lfoParam (l, LfoWaveform)] = (float) LfoWave::Pulse; s[lfoParam (l, LfoRate)] = 0.1f; s[modEnvParam (l, MenvSustain)] = 100.0f; }
+            for (int row = 0; row < kNumMiscSlots; ++row) s[miscParam (row, MiscSource)] = (float) ModSource::Velocity;
+            if (c.source >= 0) { s[c.source] = 0.0f; s[c.dest] = (float) ModDest::PitchA; }
+            s[c.amount] = 100.0f;
+            s.on (60);
+            s.play (0.3);
+            CHECK (pitchOf (s) == 0.0f);
+
+            s[c.amount] = 10.0f;
+            if (wait > 0) s.play (wait / s.rate, wait);
+            s[c.source >= 0 ? c.source : c.dest] = (float) (c.source >= 0 ? (int) ModSource::Velocity : (int) ModDest::PitchA);
+            float most = 0.0f;
+            for (int i = 0; i < 100; ++i) { s.play (16.0 / s.rate, 16); most = std::max (most, pitchOf (s)); }
+            const float now = pitchOf (s);
+            CHECK_GT (now, 0.01f);
+            CHECK_LT (most, now * 1.001f);
+        }
+}
+
 TEST_CASE ("engine: steps, accents and restarted LFOs do not click")
 {
     enum { Gate, Accent, Restart };
