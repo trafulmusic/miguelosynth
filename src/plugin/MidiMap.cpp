@@ -195,6 +195,12 @@ void MidiMap::forgetPendingMoves (const ParamLocks& locks) noexcept
         if (const int param = assignment->getParam (cc); param < 0 || ! locks.isLocked (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
+void MidiMap::forgetPendingMoves (int param) noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (assignment->getParam (cc) == representative (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
+}
+
 void MidiMap::startLearning()
 {
     learnedCc.store (-1);
@@ -232,7 +238,7 @@ void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::Rang
     for (int cc = 0; cc < 128; ++cc)
     {
         int move = moves[(size_t) cc];
-        if (move < 0) continue;
+        if (move < 0 || pending[(size_t) cc].load (std::memory_order_acquire) < 0) continue; // the second one: forgotten since then
 
         const auto target = findTarget (*assignment, cc, move & 127, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
         if (target.param >= 0)

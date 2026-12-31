@@ -163,8 +163,13 @@ void MigueloProcessor::parameterGestureChanged (int index, bool starts)
 void MigueloProcessor::parameterValueChanged (int index, float position)
 {
     const bool isPuttingBack = programIsLoading.load() && juce::MessageManager::existsAndIsCurrentThread(); // see loadPendingProgram()
-    auto& latest = automated[(size_t) index];
-    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack && latest.load() > kIsIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
+    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack) setAutomated (index, position);
+}
+
+void MigueloProcessor::setAutomated (int param, float position) noexcept
+{
+    if (isNonRealtime()) midiMap.forgetPendingMoves (param); // an export is far ahead of the timer, which passes them on
+    if (auto& latest = automated[(size_t) param]; latest.load() > kIsIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
 }
 
 void MigueloProcessor::setValue (int index, float realValue)
@@ -472,15 +477,16 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true); // merges the on-screen keyboard
 
+    hostAutomation.makeMoves (numSamples);
+    if (isNonRealtime())
+        for (int i = 0; i < kNumParams; ++i) // the wrappers say nothing if the parameter is there already
+            if (const float latest = hostAutomation.getLatest (i); latest >= 0.0f) setAutomated (i, latest);
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
     const bool isLoading = pendingProgram.load() >= 0 || programIsLoading.load();
     if (! isLoading) playsNextSound = false; // the parameters have followed
     const auto before = snapshot;
     readParameters();
     if (playsNextSound) putNextSound();
-    hostAutomation.makeMoves (numSamples);
-    for (const auto& m : hostAutomation.getMoves()) // the wrappers say nothing if the parameter is there, but a program may move it at any time
-        if (auto& latest = automated[(size_t) m.param]; latest.load() > kIsIgnored) latest.store (hostAutomation.getLatest (m.param));
     // The parameters are at the end of the block already. It starts where they were, but the first one of all where the first line leads:
     // nobody has heard anything yet
     const bool isFirst = isFirstBlock;

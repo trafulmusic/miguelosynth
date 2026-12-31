@@ -30,8 +30,8 @@ public:
     void makeMoves (int numSamples) noexcept;
     /** In the order of their start. */
     std::vector<Move>& getMoves() noexcept { return moves; }
-    /** Where a parameter with moves has gone with the last one of them. */
-    float getLatest (int param) const noexcept { return last[(size_t) param].position; }
+    /** The position of the parameter's last point, if the host has sent one for this block. Otherwise a negative number. */
+    float getLatest (int param) const noexcept { return last[(size_t) param].time >= blockStart ? last[(size_t) param].position : -1.0f; }
 
 private:
     struct Point { int param, time; float position; bool isStep; };
@@ -41,7 +41,7 @@ private:
     std::vector<Move> moves;
     bool hasTooMany = false;
     std::array<Last, (size_t) kNumParams> last {}; // the latest point of each parameter
-    int64_t now = 0;                               // when the next block starts
+    int64_t blockStart = 0, blockEnd = 0;
     int glideSamples = 0;
 };
 

@@ -65,6 +65,8 @@ public:
     void forgetPendingMoves() noexcept;
     /** The same for another sound: it does not touch what is locked, so moves of that still count. */
     void forgetPendingMoves (const ParamLocks&) noexcept;
+    /** The same for one parameter that has been moved in another way, on any thread. */
+    void forgetPendingMoves (int param) noexcept;
 
     //==== Message thread
     /** Arms learning: the next CC received AND the next control touched become a pair, in either

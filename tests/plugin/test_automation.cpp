@@ -424,6 +424,34 @@ TEST_CASE ("automation: a controller has the last word until the parameter follo
     CHECK_GT (peak (rig.sound, 3072 + 512, 512), 0.05);
 }
 
+TEST_CASE ("automation: in an export, a controller has it until the host moves the parameter")
+{
+    // An export is faster than the message thread, which here does not run at all until the end. For the parameter it is all the same
+    // then whether the host moves it to where it was
+    const float before = Rig().synth.getParam (volume).getValue();
+    for (const auto& point : { Point { 0, 0.9f }, Point { 500, 0.9f }, Point { 0, before }, Point { 500, before } })
+    {
+        Rig rig (true);
+        const int cc = rig.synth.getMidiMap().getCcFor (volume);
+        REQUIRE (cc >= 0);
+        rig.play (1024, at (0, note));
+        rig.play (1024, at (300, juce::MidiMessage::controllerEvent (1, cc, 0)));
+        rig.send (delayParam (DlyFeedback), { { 500, 0.1f } }, true); // this is another one
+        rig.play (1024);
+        CHECK_LT (peak (rig.sound, 2048, 1024), 1.0e-6);
+        const auto moves = rig.synth.getMidiMap().getPendingMoves();
+        rig.send (volume, { point }, true);
+        for (int i = 0; i < 2; ++i) rig.play (1024);
+        CHECK (point.time == 0 || peak (rig.sound, 3072, (size_t) point.time) < 1.0e-6);
+        CHECK_GT (peak (rig.sound, 4096, 1024), 0.05);
+
+        std::array<juce::RangedAudioParameter*, (size_t) kNumParams> params {};
+        for (int i = 0; i < kNumParams; ++i) params[(size_t) i] = &rig.synth.getParam (i);
+        rig.synth.getMidiMap().flushToParameters (moves, params); // as if it had read them just before
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * point.position, 1.0e-3f);
+    }
+}
+
 TEST_CASE ("automation: a controller does not disturb the curve of another parameter")
 {
     Rig rig, still;
@@ -576,6 +604,7 @@ TEST_CASE ("automation: what comes together with a program change belongs to the
             const auto jump = [isStep] (int time) { return isStep ? Points { { time, 0.0f } } : Points { { time - 1, 1.0f }, { time, 0.0f } }; };
             CHECK_NEAR (play (volume, jump (400)), half, 0.01 * half);
             CHECK_LT (play (volume, {}, jump (100)), 1.0e-6);
+            for (const int time : { 0, 100 }) CHECK_GT (play (volume, {}, { { time, 1.0f } }), 1.9 * half); // as it was before the program change
 
             // A list, where the first one is no sound
             const int voices = oscParam (0, OscVoices);
@@ -609,7 +638,7 @@ TEST_CASE ("automation: what an export has already goes on when its program is l
         }
         MigueloProcessor& synth;
     };
-    for (const float position : { 0.0f, 1.0f }) // the second one is that of the sound before
+    for (const auto& point : { Point { 500, 0.0f }, Point { 500, 1.0f }, Point { 0, 1.0f } }) // it is at 1 already
     {
         Rig rig (true);
         const HalfAndFull programs (rig.synth);
@@ -618,11 +647,11 @@ TEST_CASE ("automation: what an export has already goes on when its program is l
         CHECK (rig.synth.getPresets().getCurrent().name == "Full");
         Loader loader (rig.synth);
         rig.synth.setPlayHead (&loader);
-        rig.send (volume, { { 500, position } });
+        rig.send (volume, { point });
         rig.play (1024);
         rig.synth.setPlayHead (nullptr);
         CHECK (rig.synth.getPresets().getCurrent().name == "Half");
-        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * position, 1.0e-3f);
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * point.position, 1.0e-3f);
     }
 }
 

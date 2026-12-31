@@ -27,7 +27,7 @@ void HostAutomation::prepare (int glide) noexcept
     points.clear();
     moves.clear();
     hasTooMany = false;
-    now = 0;
+    blockStart = blockEnd = 0;
     forgetPast();
 }
 
@@ -42,7 +42,7 @@ void HostAutomation::add (int param, int time, float position, bool isStep) noex
 
 void HostAutomation::makeMoves (int numSamples) noexcept
 {
-    const auto blockStart = std::exchange (now, now + numSamples);
+    blockStart = std::exchange (blockEnd, blockEnd + numSamples);
     moves.clear();
     if (std::exchange (hasTooMany, false) || numSamples == 0) points.clear(); // the parameters have the last ones
     if (points.empty()) return;
