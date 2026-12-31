@@ -1683,6 +1683,31 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
         CHECK (screen.comesTrue ([&] { return browser.list->hasKeyboardFocus (true); }) && browser.banks->getText() == "Favourites");
     }
 
+    // But a click in a field, or a quick one on the button that opens the form, is about what comes to stand there
+    const auto field = [&] (const juce::String& title)
+    {
+        juce::TextEditor* found = nullptr;
+        forEach<juce::TextEditor> (*browser.browser, [&] (juce::TextEditor& t) { if (t.getTitle() == title && t.isShowing()) found = &t; });
+        return found;
+    };
+    browser.browser->toFront (false); // elsewhere the stage makes way for it
+    for (const bool isSearch : { true, false })
+    {
+        screen.click (*browser.banks, { 20.0f, 10.0f });
+        CHECK (screen.comesTrue ([] { return juce::Component::getCurrentlyModalComponent() != nullptr; }));
+        auto& clicked = isSearch ? (juce::Component&) *field ("Search") : browser.button ("Save as...");
+        const juce::Point<float> place ((float) clicked.getWidth() - 10.0f, 10.0f); // the menu does not get that far
+        screen.send (clicked, place, 0);
+        screen.send (clicked, place, juce::ModifierKeys::leftButtonModifier);
+        screen.send (clicked, place, 0);
+        CHECK (screen.comesTrue ([] { return juce::Component::getCurrentlyModalComponent() == nullptr; }) && browser.banks->getText() == "Favourites");
+        screen.rest();
+        const auto* name = field (isSearch ? "Search" : "Name");
+        CHECK (name != nullptr && name->hasKeyboardFocus (true));
+    }
+    browser.button ("Cancel").triggerClick();
+    screen.rest();
+
     // And without its star it can only be deleted
     CHECK (presets.setFavourite (mine, false).wasOk());
     browser.update();

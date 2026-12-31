@@ -301,7 +301,13 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     {
         if (const int i = bankSelector.getSelectedItemIndex(); juce::isPositiveAndBelow (i, (int) banks.size())) selectBank (banks[(size_t) i]);
     };
-    bankSelector.onMenuClosed = [this] { if (isShowing()) list.grabKeyboardFocus(); }; // the arrow keys are for its sounds now
+    bankSelector.onMenuClosed = [this] (juce::Component* clicked)
+    {
+        if (! isShowing()) return;
+        // The arrow keys are for its sounds now, unless the menu went away because of a click in a field
+        if (clicked != nullptr && clicked != &bankSelector && isParentOf (clicked)) clicked->grabKeyboardFocus();
+        else                                                                        list.grabKeyboardFocus();
+    };
     bankSelector.setTitle ("Bank");
 
     addAndMakeVisible (*categories);
@@ -332,9 +338,11 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
 void PresetBrowser::BankSelector::showPopup()
 {
     ComboBox::showPopup();
-    // First the box itself takes the keyboard back from the menu
-    const auto afterwards = [safe = SafePointer<BankSelector> (this)] { if (safe != nullptr) safe->onMenuClosed(); };
-    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([afterwards] (int) { juce::MessageManager::callAsync (afterwards); }));
+    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([safe = SafePointer<BankSelector> (this)] (int)
+    {
+        // Next the box itself takes the keyboard, whoever has it
+        juce::MessageManager::callAsync ([safe, focused = SafePointer<Component> (getCurrentlyFocusedComponent())] { if (safe != nullptr) safe->onMenuClosed (focused); });
+    }));
 }
 
 PresetBrowser::~PresetBrowser()
