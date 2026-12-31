@@ -59,7 +59,7 @@ recibir los osciladores de su parte, los de la otra, los de ambas o nada.
 | `Alt` + arrastrar en círculo | Gira la perilla como una real |
 | Rueda del ratón | Cambia el valor poco a poco; con `Shift`, más fino |
 | Doble clic, o `Ctrl`/`Cmd` + clic | Vuelve al valor inicial |
-| Clic derecho | Escribir un valor, volver al inicial, *MIDI Learn*, olvidar el CC y las opciones del programa anfitrión |
+| Clic derecho | Escribir un valor, volver al inicial, [modularlo](#modulación), *MIDI Learn*, olvidar el CC, [bloquearlo](#bloquear-controles) y las opciones del programa anfitrión |
 
 Mientras se mueve un control, su nombre y su valor aparecen sobre Miguelo. Los botones **C** y **P** de osciladores, filtros,
 envolventes, arpegiador y efectos copian sus ajustes y los pegan en otro del mismo tipo: por ejemplo, del oscilador A1 al B2.
@@ -69,7 +69,8 @@ En Linux, un clic en el plugin le quita el teclado al programa de música: convi
 ## Barra superior
 
 - **A / B** — la parte que se edita. **Solo** deja sonar únicamente esa parte.
-- **`<` `>`** y el nombre — preset anterior, siguiente, y el explorador. Un asterisco avisa que hay cambios sin guardar.
+- **`<` `>`** y el nombre — preset anterior, siguiente, y el explorador. Un asterisco avisa que hay cambios sin guardar; un
+  candado, que hay [controles bloqueados](#bloquear-controles).
 - **Save** — guarda el sonido como preset propio.
 - **A/B** — compara dos versiones del sonido: cada una recuerda sus cambios.
 - **Undo / Redo** — deshace y rehace cualquier cambio, incluso cargar un preset.
@@ -94,6 +95,7 @@ Cada oscilador suena con hasta 8 voces a la vez, así que una nota puede tener 3
 | Stereo | Cuánto se reparten las voces entre izquierda y derecha |
 | Pan | Posición de todo el oscilador |
 | Phase | Punto de la onda en que empieza la nota, si *Retrig* está encendido |
+| Width | Ancho de pulso, solo en las tres ondas *Pulse*. A cero es el de su nombre; al −100 % queda en una aguja, y al 100 % llega al doble. Movido por un LFO, un oscilador suena como varios |
 | Retrig | Encendido, cada nota empieza en la misma fase: ataque siempre igual. Apagado, la fase corre libre, como en un analógico |
 | Inv | Invierte la polaridad |
 
@@ -122,6 +124,8 @@ pueden arrastrar. Las curvas son exponenciales y actúan dos veces, sobre los os
 *Sustain* del 70 % suena a la mitad de nivel. Con el ataque o la relajación a cero, el corte es inmediato y se oye un clic; es
 intencionado, y muy útil en bajos y percusión.
 
+**Link** las une: la de A vale para las dos partes, y un solo panel las mueve. La de B guarda sus valores para cuando se apague.
+
 ## Modulación
 
 Todo lo que modula se suma al valor de la perilla de destino. Cada fuente tiene dos destinos, y su cantidad puede ser
@@ -143,18 +147,35 @@ Ondas: *Sine*, *Saw*, *Ramp*, *Triangle*, *Pulse*, *Half Pulse*, *Quarter Pulse*
 *Expression*, las envolventes de amplitud, las de modulación, los LFO, la velocidad y el *Hold* del paso actual del
 arpegiador, y *Note Random*, un valor al azar para cada nota.
 
-**Destinos** — volumen, panorama, afinación, fase y desafinación de los osciladores; corte y resonancia de los filtros;
-nivel de *Mix*; velocidad e intensidad de los LFO; cantidad de distorsión, frecuencia del phaser, y mezcla de delay y
-reverb. Los de las partes se pueden elegir para A, para B o para ambas.
+**Destinos** — volumen, panorama, afinación, fase, desafinación y ancho de pulso de los osciladores; corte y resonancia de los
+filtros; nivel de *Mix*; velocidad e intensidad de los LFO; cantidad de distorsión, frecuencia del phaser, y mezcla de delay y
+reverb. Los de las partes se pueden elegir para A, para B o para ambas (*AB*). La lista que muestran los programas de música
+con la versión AU no llega hasta el ancho de pulso: se elige en la ventana.
 
-Cuánto mueve una cantidad del 100 %, con la fuente al máximo:
+### Conectar arrastrando
+
+El título de un LFO o de una envolvente se arrastra hasta el control que tiene que mover: sirven todos los que se iluminan, y
+también las pestañas de los efectos. Con `Shift`, la conexión vale para las dos partes. Ocupa un lugar libre de esa fuente o
+de la matriz, donde después se ajusta la cantidad, y nunca pisa una que ya está. *Undo* la deshace.
+
+El clic derecho en un control hace lo mismo con todas las fuentes, también la velocidad o la rueda: *Modulate … with*. Debajo
+está lo que ya lo mueve, para cambiarle la cantidad o quitarlo.
+
+### Ver la modulación
+
+El arco interior de una perilla muestra hasta dónde la lleva la modulación, y el punto, dónde está ahora. *Oct*, *Note* y *Fine*
+comparten una línea, en el borde de *Fine*. Un punto verde en la pestaña de un efecto avisa que algo lo modula.
+
+### Cuánto mueve
+
+Con una cantidad del 100 % y la fuente al máximo:
 
 | Destino | Recorrido |
 | --- | --- |
 | *Cutoff* | 10 octavas: cada 10 % es una octava |
 | *Pitch* | 10 octavas, muy fino al principio: 5 % son 0,3 semitonos; 10 %, 1,2; 32 %, una octava |
 | *Volume*, *Mix*, *Reso* | El 100, el 70 y el 80 % de la perilla. *Volume* y *Mix* pueden pasar de su máximo |
-| *Pan* | De un lado al otro |
+| *Pan*, *Width* | De un lado al otro |
 | *Phase* | Una vuelta entera de la onda |
 | *Rate* / *Gain* de un LFO | 10 octavas / el doble de la perilla |
 
@@ -172,6 +193,7 @@ Se enciende con la luz de *Arp*. Con *Sync*, sus pasos quedan clavados a la canc
 | --- | --- |
 | Mode | *Up*, *Down*, *Up/Down* (repite las notas de los extremos en su variante *2*), *Down/Up*, *Random*, *Ordered* (orden en que se tocaron), *Step Seq* (la nota tocada sigue la secuencia) y *Step Chord* (el acorde entero sigue la secuencia) |
 | Time / Gate | Duración del paso y qué parte de él suena |
+| Swing | Atrasa uno de cada dos pasos: al 67 % suenan como tresillos, y al 100 % llega medio paso tarde. Con *Sync*, los pares se cuentan desde el comienzo de la canción |
 | Octave | Octavas que recorre, de 1 a 4 |
 | Wrap | La secuencia vuelve a empezar cada tantos pasos |
 | Velocity | De dónde sale la velocidad: *Key* (cada tecla), *Hold* (la última que se tocó), *Step* (la del paso) y sus mezclas |
@@ -225,6 +247,18 @@ comentario); a la izquierda están las categorías. Las flechas del teclado camb
 
 El número de cada preset es su lugar en el banco, y el que usan los cambios de programa MIDI.
 
+### Bloquear controles
+
+Con el clic derecho, *Lock* deja un control como está mientras se prueban otros sonidos: al cargar un preset, pegarlo o usar
+*Init*, *Revert* o *Randomise*, conserva su valor. *Lock all of…* hace lo mismo con el módulo entero. Sirve, por ejemplo, para
+llevar un arpegio de preset en preset, o para que *Randomise* cambie todo menos los osciladores.
+
+Lo bloqueado lleva un candado y se puede seguir moviendo. El candado de la barra superior muestra la lista y lo libera, de a
+uno o todo junto. *Undo* y *A/B* no hacen caso: devuelven exactamente lo que había. Los candados se guardan con la canción, no
+con el preset.
+
+### La carpeta
+
 Los presets propios son archivos corrientes, que se pueden copiar, ordenar en carpetas y compartir. Cada subcarpeta y cada
 archivo `.miguelobank` es un banco.
 
@@ -264,8 +298,12 @@ La asignación de fábrica:
 ## Calidad y consumo
 
 *Menu → Quality* elige el sobremuestreo de osciladores y filtros: *Eco* (1×), *Standard* (2×) o *Ultra* (4×). *Standard* basta
-casi siempre; *Ultra* tiene sentido al exportar sonidos muy saturados. Lo que más consume son las voces: 4 osciladores × 8
-voces × 16 notas son 512. Lo apagado no gasta: osciladores en *Off*, efectos sin luz, notas terminadas.
+casi siempre; *Ultra* tiene sentido al exportar sonidos muy saturados, y por eso se enciende solo mientras el programa de
+música exporta (*Ultra when exporting*, en el mismo menú). Algunos no avisan que están exportando: ahí hay que elegir *Ultra*
+a mano. Las canciones hechas con la versión 1.0 lo traen apagado, para sonar como sonaban.
+
+Lo que más consume son las voces: 4 osciladores × 8 voces × 16 notas son 512. Lo apagado no gasta: osciladores en *Off*,
+efectos sin luz, notas terminadas.
 
 ## Miguelo
 

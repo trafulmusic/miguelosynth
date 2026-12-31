@@ -59,7 +59,7 @@ oscillators of its own part, those of the other one, those of both, or nothing.
 | `Alt` + drag in a circle | Turns the knob like a real one |
 | Mouse wheel | Changes the value little by little; with `Shift`, even less |
 | Double click, or `Ctrl`/`Cmd` + click | Goes back to the initial value |
-| Right click | Type a value, go back to the initial one, *MIDI Learn*, forget the CC, and the options of the host program |
+| Right click | Type a value, go back to the initial one, [modulate it](#modulation), *MIDI Learn*, forget the CC, [lock it](#locking-controls), and the options of the host program |
 
 While a control moves, its name and its value appear at Miguelo's feet. The **C** and **P** buttons of oscillators, filters,
 envelopes, arpeggiator and effects copy their settings and paste them into another one of the same kind: from oscillator A1 to
@@ -70,7 +70,8 @@ On Linux, a click on the plug-in takes the keyboard away from the music program:
 ## Top bar
 
 - **A / B** — the part that you edit. **Solo** lets only that part sound.
-- **`<` `>`** and the name — previous preset, next preset, and the browser. An asterisk means that there are unsaved changes.
+- **`<` `>`** and the name — previous preset, next preset, and the browser. An asterisk means that there are unsaved changes; a
+  padlock, that there are [locked controls](#locking-controls).
 - **Save** — saves the sound as a preset of your own.
 - **A/B** — compares two versions of the sound: each one remembers its changes.
 - **Undo / Redo** — undoes and redoes any change, even loading a preset.
@@ -96,6 +97,7 @@ Each oscillator sounds with up to 8 voices at once, so a note can have 32.
 | Stereo | How widely the voices are spread between left and right |
 | Pan | Position of the whole oscillator |
 | Phase | The point of the wave at which the note starts, if *Retrig* is on |
+| Width | Pulse width, only for the three *Pulse* waves. At zero it is the one in their name; at −100% only a needle is left, and at 100% it has doubled. With an LFO moving it, one oscillator sounds like several |
 | Retrig | On, every note starts at the same phase, so the attack is always the same. Off, the phase runs freely, as in an analogue synthesizer |
 | Inv | Inverts the polarity |
 
@@ -125,6 +127,9 @@ points of the drawing. The curves are exponential and act twice, on the oscillat
 *Sustain* of 70% sounds at half the level. With the attack or the release at zero, the cut is immediate and you hear a click;
 that is intended, and very useful for basses and percussion.
 
+**Link** joins them: the one of A counts for both parts, and a single panel moves them. The one of B keeps its values for when
+you switch it off.
+
 ## Modulation
 
 Everything that modulates is added to the value of the destination's knob. Each source has two destinations, and its amount can
@@ -146,18 +151,35 @@ Waves: *Sine*, *Saw*, *Ramp*, *Triangle*, *Pulse*, *Half Pulse*, *Quarter Pulse*
 *Expression*, the amplitude envelopes, the modulation envelopes, the LFOs, the velocity and the *Hold* of the arpeggiator's
 current step, and *Note Random*, a random value for each note.
 
-**Destinations** — volume, pan, pitch, phase and detune of the oscillators; cutoff and resonance of the filters; level of
-*Mix*; rate and intensity of the LFOs; amount of distortion, frequency of the phaser, and mix of delay and reverb. Those of the
-parts can be chosen for A, for B or for both.
+**Destinations** — volume, pan, pitch, phase, detune and pulse width of the oscillators; cutoff and resonance of the filters;
+level of *Mix*; rate and intensity of the LFOs; amount of distortion, frequency of the phaser, and mix of delay and reverb.
+Those of the parts can be chosen for A, for B or for both (*AB*). The list that music programs show with the AU version does
+not go as far as the pulse width: choose that in the window.
 
-How far an amount of 100% goes, with the source at its maximum:
+### Connecting by dragging
+
+Drag the title of an LFO or of an envelope onto the control that it should move: whatever lights up will do, and so will the
+tabs of the effects. With `Shift`, the connection counts for both parts. It takes a free place of that source or of the
+matrix, where you can then set the amount, and never overwrites one that is there. *Undo* takes it back.
+
+A right click on a control does the same with every source, also velocity or the wheel: *Modulate … with*. Below that is
+whatever moves it already, to change its amount or to remove it.
+
+### Seeing the modulation
+
+The inner arc of a knob shows how far the modulation takes it, and the dot where it is now. *Oct*, *Note* and *Fine* share a
+line, at the edge of *Fine*. A green dot on the tab of an effect means that something modulates it.
+
+### How far it goes
+
+With an amount of 100% and the source at its maximum:
 
 | Destination | Range |
 | --- | --- |
 | *Cutoff* | 10 octaves: every 10% is an octave |
 | *Pitch* | 10 octaves, very fine at the beginning: 5% is 0.3 semitones; 10%, 1.2; 32%, an octave |
 | *Volume*, *Mix*, *Reso* | 100, 70 and 80% of the knob. *Volume* and *Mix* can go beyond their maximum |
-| *Pan* | From one side to the other |
+| *Pan*, *Width* | From one side to the other |
 | *Phase* | A whole turn of the wave |
 | *Rate* / *Gain* of an LFO | 10 octaves / twice the knob |
 
@@ -175,6 +197,7 @@ The light of *Arp* switches it on. With *Sync*, its steps are locked to the song
 | --- | --- |
 | Mode | *Up*, *Down*, *Up/Down* (its variant *2* repeats the notes at both ends), *Down/Up*, *Random*, *Ordered* (the order in which the notes were played), *Step Seq* (the note that you play follows the sequence) and *Step Chord* (the whole chord follows the sequence) |
 | Time / Gate | Length of the step, and how much of it sounds |
+| Swing | Delays every second step: at 67% they sound like triplets, and at 100% it comes half a step late. With *Sync*, the pairs are counted from the start of the song |
 | Octave | How many octaves it covers, from 1 to 4 |
 | Wrap | The sequence starts again after this many steps |
 | Velocity | Where the velocity comes from: *Key* (each key), *Hold* (the last one that was played), *Step* (the one of the step) and mixtures of them |
@@ -229,6 +252,18 @@ comment); the categories are on the left. The arrow keys change the preset while
 
 The number of each preset is its place in the bank, and the one that MIDI program changes use.
 
+### Locking controls
+
+With a right click, *Lock* leaves a control as it is while you try other sounds: when you load a preset, paste one or use
+*Init*, *Revert* or *Randomise*, it keeps its value. *Lock all of…* does the same with the whole module. That is how you take
+an arpeggio from preset to preset, for example, or let *Randomise* change everything except the oscillators.
+
+Whatever is locked wears a padlock, and you can still move it. The padlock in the top bar shows the list, and unlocks them one
+by one or all together. *Undo* and *A/B* take no notice: they bring back exactly what was there. The locks are saved with the
+song, not with the preset.
+
+### The folder
+
 Your own presets are ordinary files, which you can copy, sort into folders and share. Every subfolder and every `.miguelobank`
 file is a bank.
 
@@ -267,9 +302,13 @@ The factory assignment:
 
 ## Quality and CPU use
 
-*Menu → Quality* chooses the oversampling of oscillators and filters: *Eco* (1×), *Standard* (2×) or *Ultra* (4×). *Standard* is
-almost always enough; *Ultra* makes sense when you export heavily saturated sounds. The voices take the most: 4 oscillators × 8
-voices × 16 notes are 512. Whatever is off costs nothing: oscillators at *Off*, effects without light, notes that have ended.
+*Menu → Quality* chooses the oversampling of oscillators and filters: *Eco* (1×), *Standard* (2×) or *Ultra* (4×). *Standard*
+is almost always enough; *Ultra* makes sense when you export heavily saturated sounds, and so it comes on by itself while the
+music program exports (*Ultra when exporting*, in the same menu). Some do not say that they are exporting: choose *Ultra*
+yourself there. Songs made with version 1.0 come with this switched off, to sound as they did.
+
+The voices take the most: 4 oscillators × 8 voices × 16 notes are 512. Whatever is off costs nothing: oscillators at *Off*,
+effects without light, notes that have ended.
 
 ## Miguelo
 

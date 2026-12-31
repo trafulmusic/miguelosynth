@@ -5,11 +5,14 @@ standalone app, and it opens Sylenth1 presets. Created by [Traful](https://trafu
 
 ![The window of Miguelo Synth](docs/imagenes/miguelo-synth.png)
 
-- **Two parts, four oscillators**, each with up to 8 unison voices: 512 voices with 16 notes, without audible aliasing.
+- **Two parts, four oscillators**, each with up to 8 unison voices: 512 voices with 16 notes, without audible aliasing. The width
+  of the pulse waves can be modulated.
 - **Two ladder filters** without delay in their feedback, which saturate like analogue ones and oscillate on their own.
-- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources.
-- **Arpeggiator and sequencer** with 16 steps of velocity, transposition and hold.
+- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources. Drag them onto a knob to
+  connect them, and see how far they move it.
+- **Arpeggiator and sequencer** with swing and 16 steps of velocity, transposition and hold.
 - **Seven effects**: distortion, phaser, chorus/flanger, equalizer, reverb, delay and compressor.
+- **Favourites**, and locks that keep what you like while you try other presets.
 - **Sylenth1 presets** (`.fxp` and `.fxb`): drag them onto the window, and they are translated into Miguelo's own.
 - **Miguelo**, who sings, dances, gets dizzy, takes fright or falls asleep, depending on what he hears.
 
