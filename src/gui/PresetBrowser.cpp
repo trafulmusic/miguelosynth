@@ -298,8 +298,8 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     bankSelector.onChange = [this]
     {
         if (const int i = bankSelector.getSelectedItemIndex(); juce::isPositiveAndBelow (i, (int) banks.size())) selectBank (banks[(size_t) i]);
-        if (std::exchange (bankSelector.isFromMenu, false) && isShowing()) list.grabKeyboardFocus(); // the arrow keys are for its sounds now
     };
+    bankSelector.onMenuClosed = [this] { if (isShowing()) list.grabKeyboardFocus(); }; // the arrow keys are for its sounds now
     bankSelector.setTitle ("Bank");
 
     addAndMakeVisible (*categories);
@@ -325,6 +325,14 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
 
     presets.addChangeListener (this);
     setWantsKeyboardFocus (true);
+}
+
+void PresetBrowser::BankSelector::showPopup()
+{
+    ComboBox::showPopup();
+    // First the box itself takes the keyboard back from the menu
+    const auto afterwards = [safe = SafePointer<BankSelector> (this)] { if (safe != nullptr) safe->onMenuClosed(); };
+    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([afterwards] (int) { juce::MessageManager::callAsync (afterwards); }));
 }
 
 PresetBrowser::~PresetBrowser()

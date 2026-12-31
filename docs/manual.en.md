@@ -254,8 +254,8 @@ comment); the categories are on the left. The arrow keys change the preset while
   goes back to what was saved.
 - **Right click** on a preset — rename it (also with `F2`), give it a star or take it away, copy it, paste another one before it
   or in its place, or delete it.
-- **Delete** — deletes a preset of your own or, if one of your own banks is chosen, also the whole bank. In *Favourites* it can
-  take away just the star.
+- **Delete** — deletes a preset of your own or, if a bank of your own other than *My presets* is chosen, also the whole bank. In
+  *Favourites* it can take away just the star.
 - **Copy / Paste** — a complete preset, also between two windows of Miguelo Synth or in a message: it travels as text.
 - **Import…** — presets and banks of Miguelo Synth, and the `.fxp` and `.fxb` files of Sylenth1: single files or a whole folder.
   You can also drag them onto the window.

@@ -1567,6 +1567,15 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
     window->getPeer()->handleKeyPress (juce::KeyPress::downKey, 0);
     screen.rest();
     CHECK (presets.getCurrentIndex() == mine && browser.banks->getText() == "Favourites");
+
+    // Also with the same bank again, or with none
+    for (const auto* bank : { "Favourites", "" })
+    {
+        browser.banks->grabKeyboardFocus();
+        screen.click (*browser.banks, { 20.0f, 10.0f });
+        CHECK (items (bank).startsWith ("All banks"));
+        CHECK (screen.comesTrue ([&] { return browser.list->hasKeyboardFocus (true); }) && browser.banks->getText() == "Favourites");
+    }
 }
 #endif
 

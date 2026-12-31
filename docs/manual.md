@@ -250,8 +250,8 @@ comentario); a la izquierda están las categorías. Las flechas del teclado camb
   lo guardado.
 - **Clic derecho** en un preset — cambiarle el nombre (también con `F2`), ponerle o quitarle la estrella, copiarlo, pegar otro
   delante o en su lugar, o borrarlo.
-- **Delete** — borra un preset propio o, si está elegido uno de los bancos propios, también el banco entero. En *Favourites*
-  puede quitar solo la estrella.
+- **Delete** — borra un preset propio o, si está elegido un banco propio que no sea *My presets*, también el banco entero. En
+  *Favourites* puede quitar solo la estrella.
 - **Copy / Paste** — un preset completo, también entre dos ventanas de Miguelo Synth o en un mensaje: viaja como texto.
 - **Import…** — presets y bancos de Miguelo Synth, y los `.fxp` y `.fxb` de Sylenth1: archivos sueltos o una carpeta entera.
   También se pueden arrastrar a la ventana.
