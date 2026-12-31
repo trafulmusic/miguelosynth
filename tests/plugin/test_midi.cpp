@@ -587,6 +587,30 @@ TEST_CASE ("midi: assignments that cannot be saved count until the host is close
     file.deleteRecursively();
 }
 
+TEST_CASE ("midi: what a later version has assigned stays in midi-map.json until somebody takes its controller")
+{
+    const int drive = filterParam (0, FltDrive), pan = oscParam (3, OscPan);
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
+    file.replaceWithText (R"({ "format": "miguelo-midi-map", "news": 7, "cc": { "20": ")" + juce::String (paramInfo (drive).id) + R"(", "74": "of_a_later_version", "75": "another_one" } })");
+    const auto assigned = [&file] (int cc) { return juce::JSON::parse (file)["cc"][juce::Identifier (juce::String (cc))].toString(); };
+    Rig rig;
+    auto& map = rig.synth.getMidiMap();
+    CHECK (map.getCcFor (drive) == 20);
+    map.assign (pan, 75);
+    CHECK (assigned (20) == juce::String (paramInfo (drive).id) && assigned (75) == juce::String (paramInfo (pan).id));
+    map.clear (pan);
+    CHECK (assigned (75).isEmpty());
+    CHECK (assigned (74) == "of_a_later_version" && (int) juce::JSON::parse (file)["news"] == 7);
+
+    const auto elsewhere = file.getSiblingFile ("midi-map elsewhere.json");
+    CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk()); // even if the file cannot be deleted
+    map.resetToDefaults();
+    CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file));
+    map.assign (pan, 75);
+    CHECK (assigned (74) == juce::String (paramInfo (filterCtrlParam (FcCutoff)).id));
+    file.deleteFile();
+}
+
 TEST_CASE ("midi: no assignment gets lost when midi-map.json is damaged or out of reach")
 {
     const int drive = filterParam (0, FltDrive), pan = oscParam (3, OscPan), driveB = filterParam (1, FltDrive);

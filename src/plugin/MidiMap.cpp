@@ -93,6 +93,7 @@ void MidiAssignment::reset()
 {
     isKnown = true; // or does not matter any more
     isUnsaved = ! assignmentFile().deleteFile(); // no file = factory assignment
+    root = juce::var();
     use (factoryAssignment());
 }
 
@@ -102,6 +103,7 @@ void MidiAssignment::load()
     juce::var json;
     if (readJsonFile (assignmentFile(), json).failed()) return; // what counts here goes on
     isKnown = true;
+    root = json;
     auto found = factoryAssignment();
     if (const auto* map = json.getProperty ("cc", {}).getDynamicObject())
     {
@@ -125,14 +127,17 @@ void MidiAssignment::save()
 {
     if (! isKnown) return; // the user's assignments are in there, out of reach. This one counts until they can be read
     auto map = std::make_unique<juce::DynamicObject>();
+    if (const auto* before = root.getProperty ("cc", {}).getDynamicObject()) // what this version does not know stays, unless its controller is taken
+        for (const auto& entry : before->getProperties())
+            if (findParam (entry.value.toString().toStdString()) < 0) map->setProperty (entry.name, entry.value);
     for (int cc = 0; cc < 128; ++cc)
         if (const int param = getParam (cc); param >= 0)
             map->setProperty (juce::String (cc), juce::String (paramInfo (param).id));
 
-    auto root = std::make_unique<juce::DynamicObject>();
-    root->setProperty ("format", "miguelo-midi-map");
-    root->setProperty ("cc", juce::var (map.release()));
-    isUnsaved = writeTextFile (assignmentFile(), juce::JSON::toString (juce::var (root.release()))).failed(); // then it counts until the host is closed
+    if (root.getDynamicObject() == nullptr) root = new juce::DynamicObject();
+    root.getDynamicObject()->setProperty ("format", "miguelo-midi-map");
+    root.getDynamicObject()->setProperty ("cc", juce::var (map.release()));
+    isUnsaved = writeTextFile (assignmentFile(), juce::JSON::toString (root)).failed(); // then it counts until the host is closed
 }
 
 //==============================================================================
