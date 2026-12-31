@@ -217,8 +217,9 @@ public:
 
     void show (const PresetInfo& p, bool isSelected)
     {
-        // The list may change between press and release: a click elsewhere accepts the name that is being typed. It still means the preset that was here
-        if (! button.isDown()) preset = p;
+        // The list may change between press and release: a click elsewhere accepts the name that is being typed. It still means the preset that was here.
+        // Only the mouse knows: a button does not look pressed while the mouse is off it, but does for a moment after a screen reader has pressed it
+        if (! button.isMouseButtonDown()) preset = p;
         button.isOnBanana = isSelected;
         button.setToggleState (p.isFavourite, juce::dontSendNotification);
         button.setTitle ("Favourite: " + p.name);
@@ -228,6 +229,8 @@ public:
 
     void resized() override { button.setBounds (getLocalBounds().removeFromLeft (kStarWidth)); }
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return createIgnoredAccessibilityHandler (*this); }
+
+    PresetInfo preset; // what a click means
 
 private:
     struct Button : TinyButton
@@ -258,7 +261,6 @@ private:
 
     PresetBrowser& browser;
     Button button;
-    PresetInfo preset;
 };
 
 //==============================================================================
@@ -638,7 +640,16 @@ void PresetBrowser::finishRenaming (bool accept)
     const auto name = renamer.getText().trim();
     renamer.setVisible (false);
     auto& presets = context.processor.getPresets();
-    if (accept && name.isNotEmpty() && name != preset.name) report (presets.renamePreset (presets.find (preset), name), "Now it is called " + name);
+    if (! accept || name.isEmpty() || name == preset.name) return;
+    const auto result = presets.renamePreset (presets.find (preset), name);
+    report (result, "Now it is called " + name);
+    if (result.failed()) return;
+
+    // The typing may have ended with a click on its own star. That one, and a row that stays without its star, know it by the old name
+    const auto follow = [&] (PresetInfo& p) { if (p.name == preset.name && p.file == preset.file && p.slot == preset.slot) p.name = name; };
+    for (auto& p : leaving) follow (p);
+    for (int row = 0; row < getNumRows(); ++row)
+        if (auto* star = static_cast<Star*> (list.getComponentForRowNumber (row))) follow (star->preset);
 }
 
 //==============================================================================

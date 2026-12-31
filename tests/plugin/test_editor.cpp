@@ -1143,6 +1143,26 @@ TEST_CASE ("editor: among the favourites, a sound that loses its star stays unti
     CHECK (browser.getNumRows() == 0);
 }
 
+TEST_CASE ("editor: among the favourites, a sound without its star may even get another name")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    CHECK (presets.setFavourite (3, true).wasOk());
+    CHECK (presets.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    CHECK (presets.setFavourite (presets.getCurrentIndex(), true).wasOk());
+    const Window window (synth);
+    const Browser browser (window);
+    browser.show ("Favourites");
+    browser.click (browser.star (1));
+    CHECK (browser.press (juce::KeyPress::F2Key) && ! showsMessage (browser.editor));
+    browser.renamer->setText ("Yours", false);
+    browser.renamer->onReturnKey();
+    browser.update();
+    CHECK (showsMessage (browser.editor));
+    CHECK (browser.getNumRows() == 2 && browser.getRow (1) == "Yours" && browser.list->getSelectedRow() == 1);
+}
+
 TEST_CASE ("editor: a star far away from the current preset does not move the list")
 {
     const CleanFolder clean;
@@ -1458,6 +1478,44 @@ TEST_CASE ("editor: a click on a star means the preset that was there when the b
     CHECK (rows() == "Alpha, Beta, favourite, Gamma");
     screen.click (*browser.list, place);
     CHECK (rows() == "Alpha, Beta, Gamma");
+
+    // The mouse may leave the star for a while
+    screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
+    screen.send (*browser.list, place.withX (200.0f), juce::ModifierKeys::leftButtonModifier);
+    CHECK (presets.renamePreset (presets.getCurrentIndex(), "Zeta").wasOk()); // in another window
+    browser.update();
+    CHECK (rows() == "Beta, Gamma, Zeta");
+    screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
+    screen.send (*browser.list, place, 0);
+    CHECK (screen.comesTrue ([&] { return rows() == "Beta, favourite, Gamma, Zeta"; }));
+
+    // The star may be that of the preset with the new name, also if the name is refused
+    const float height = (float) browser.list->getRowHeight();
+    beginRenaming ("Alpha");
+    screen.send (*browser.list, place.translated (0.0f, height), juce::ModifierKeys::leftButtonModifier);
+    CHECK (screen.comesTrue ([&] { return rows() == "Alpha, Beta, favourite, Gamma"; }));
+    screen.send (*browser.list, place.translated (0.0f, height), 0);
+    CHECK (screen.comesTrue ([&] { return rows() == "Alpha, favourite, Beta, favourite, Gamma"; }));
+    beginRenaming ("Gamma");
+    screen.click (*browser.list, place.translated (0.0f, -height));
+    CHECK (screen.comesTrue ([&] { return rows() == "Alpha, Beta, favourite, Gamma"; }));
+}
+
+TEST_CASE ("editor: a screen reader can press the same star again and again")
+{
+    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) return;
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    const Window window (synth);
+    const Screen screen (*window);
+    const Browser browser (window);
+    screen.rest();
+    for (const bool isFavourite : { true, false, true })
+    {
+        browser.star (5).getAccessibilityHandler()->getActions().invoke (juce::AccessibilityActionType::press);
+        CHECK (screen.comesTrue ([&] { return browser.presets.getPreset (5).isFavourite == isFavourite; }));
+        screen.rest(); // the list hears of it while the button still looks pressed
+    }
 }
 
 TEST_CASE ("editor: a finger that scrolls the list leaves the stars alone")
