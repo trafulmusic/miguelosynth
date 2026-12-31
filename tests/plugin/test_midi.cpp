@@ -475,6 +475,49 @@ TEST_CASE ("midi: an export follows automation also while the program is being l
     CHECK_GT (rig.playNote(), 0.05f);
 }
 
+TEST_CASE ("midi: what an export has automated after a program change stays when the program is loaded")
+{
+    struct Moves : juce::AudioProcessorParameter::Listener
+    {
+        void parameterValueChanged (int, float) override { ++count; }
+        void parameterGestureChanged (int, bool) override {}
+        int count = 0;
+    };
+    const int voices = oscParam (0, OscVoices), pan = oscParam (0, OscPan), phase = oscParam (0, OscPhase);
+    for (const bool isExport : { false, true })
+    {
+        Rig rig;
+        const LoudAndMute programs (rig.synth, 1);
+        rig.synth.setNonRealtime (isExport);
+        for (const int i : { pan, phase }) rig.synth.getParam (i).setValueNotifyingHost (1.0f); // this was for the sound before
+        rig.play (Rig::program (programs.loud));
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.setValue (phase, paramInfo (phase).def);
+        CHECK_LT (rig.playNote(), 1.0e-3f);
+        Moves moves;
+        rig.synth.getParam (phase).addListener (&moves);
+        rig.synth.update();
+        rig.synth.getParam (phase).removeListener (&moves);
+        CHECK (moves.count == 0); // a host that is writing automation hears only of what moves
+        CHECK (rig.synth.getPresets().getCurrent().name == "Loud" && juce::exactlyEqual (rig.synth.getValue (pan), paramInfo (pan).def));
+        // While playing, that is only some milliseconds, and the program takes with it what has been moved meanwhile
+        CHECK (rig.synth.getPresets().isModified() == isExport && juce::exactlyEqual (rig.synth.getValue (voices), 0.0f) == isExport);
+        CHECK ((rig.playNote() < 1.0e-3f) == isExport);
+
+        rig.play (Rig::program (programs.loud)); // and that for this one
+        rig.synth.update();
+        CHECK (! rig.synth.getPresets().isModified());
+        CHECK_GT (rig.playNote(), 0.05f);
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.setCurrentProgram (programs.loud); // in the host's window
+        CHECK_GT (rig.playNote(), 0.05f);
+        std::thread ([&] { rig.synth.setCurrentProgram (programs.loud); }).join(); // not played before it is loaded, in no case
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.update();
+        CHECK_GT (rig.playNote(), 0.05f);
+    }
+}
+
 TEST_CASE ("midi: an export goes on with its program after one that does not exist")
 {
     Rig rig;
@@ -486,6 +529,13 @@ TEST_CASE ("midi: an export goes on with its program after one that does not exi
     rig.synth.update();
     CHECK (rig.synth.getPresets().getCurrent().name == "Loud");
     CHECK_GT (rig.playNote(), 0.05f);
+
+    // And what comes right after the export counts as well
+    rig.play (Rig::program (programs.loud));
+    rig.synth.setNonRealtime (false);
+    rig.play (Rig::program (programs.mute));
+    rig.synth.update();
+    CHECK (rig.synth.getPresets().getCurrent().name == "Mute");
 }
 
 TEST_CASE ("midi: keys, pedal and controllers are followed while the host bypasses the synth")

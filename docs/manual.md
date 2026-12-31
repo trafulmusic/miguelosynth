@@ -297,7 +297,9 @@ Funciones fijas: nota, velocidad, *aftertouch*, rueda de afinación, CC 1 (rueda
 (pedal de sostenido) y cambio de programa, que elige entre 128 presets del banco actual: los primeros o, si el que suena está más
 allá, los de su tramo (del 129 al 256…). Con la versión VST3 es el programa de música el que decide si traduce esos mensajes. Su
 propia lista de programas muestra también los del banco actual y cambia con él; con las versiones AU y LV2, que solo se leen una
-vez, muestra siempre los de fábrica.
+vez, muestra siempre los de fábrica. Lo que se automatiza después de un cambio de programa vale para el sonido nuevo; lo que cae
+justo en el mismo momento, todavía para el anterior. Mientras se toca, también lo que llega en las primeras centésimas de
+segundo, hasta que el sonido nuevo termina de cargarse.
 
 La asignación de fábrica:
 

@@ -34,11 +34,13 @@ struct Rig
         synth.prepareToPlay (48000.0, 4096);
     }
 
-    /** As the wrappers do it: first the points with their times, then the parameter takes the last one. A step is what CLAP hosts send. */
+    /** As the wrappers do it: first the points with their times, then the parameter takes the last one, if it is not there already.
+        A step is what CLAP hosts send. */
     void send (int param, const Points& points, bool isStep = false)
     {
         for (const auto& p : points) synth.getHostAutomation().add (param, p.time, p.position, isStep);
-        synth.getParam (param).setValueNotifyingHost (points.back().position);
+        auto& target = synth.getParam (param);
+        if (const float last = points.back().position; ! juce::exactlyEqual (target.getValue(), last)) target.setValueNotifyingHost (last);
     }
 
     void play (int samples, const juce::MidiBuffer& events = {})
@@ -448,11 +450,11 @@ TEST_CASE ("automation: a controller moves what the Sync switch shows at that mo
     CHECK (first >= 800 && first < 816);
 }
 
-TEST_CASE ("automation: a program change in an export leaves alone what is under way")
+TEST_CASE ("automation: a program change in an export ends what is moving, unless that goes on for longer")
 {
-    // The program change comes at sample 400 of the third block, which the host can send in two, and the level is that of the fifth one
+    // The program change comes at sample 400 of the third block, which the host can send in two, and the level is that of the sixth one
     struct Sound { std::vector<float> samples; double level; };
-    auto play = [] (const Points& before, const Points& points, bool isSplit = false, bool isLocked = false)
+    auto play = [] (const Points& before, const Points& points, const Points& after = {}, bool isSplit = false, bool isLocked = false)
     {
         Rig rig (true);
         const HalfAndFull programs (rig.synth);
@@ -473,21 +475,208 @@ TEST_CASE ("automation: a program change in an export leaves alone what is under
             if (! points.empty()) rig.send (volume, points);
             rig.play (1024, at (400, change));
         }
-        rig.play (1024);
-        rig.play (1024);
-        return Sound { rig.sound, rms (rig.sound, 4096, 1024) };
+        if (! after.empty()) rig.send (volume, after);
+        for (int i = 0; i < 3; ++i) rig.play (1024);
+        return Sound { rig.sound, rms (rig.sound, 5120, 1024) };
     };
     const double half = play ({}, {}).level;
     CHECK_GT (half, 0.01);
 
-    const auto line = play ({}, { { 1023, 0.0f } }), split = play ({}, { { 399, 1.0f - 400.0f / 1024.0f }, { 1023, 0.0f } }, true);
-    CHECK_LT (line.level, 1.0e-6); // it is on its way down
-    CHECK_LT (largestDifference (line.samples, split.samples), 1.0e-5);
-    CHECK_LT (play ({}, { { 1023, -1.0e-7f } }).level, 1.0e-6); // hosts are not always exact
-    CHECK_LT (play ({}, { { 599, 0.5f }, { 600, 0.0f } }).level, 1.0e-6); // this comes later
+    // It is on its way down, and that lasts for a 60th of a second after the program change: until sample 176 of the next block
+    const Points line { { 1023, 0.0f } }, pieces { { 399, 1.0f - 400.0f / 1024.0f }, { 1023, 0.0f } };
+    const auto whole = play ({}, line), split = play ({}, pieces, {}, true);
+    CHECK_NEAR (whole.level, half, 0.01 * half);
+    CHECK_LT (largestDifference (whole.samples, split.samples), 1.0e-5);
+    CHECK_NEAR (play ({}, { { 1023, 0.2f } }, { { 175, 0.0f } }).level, half, 0.01 * half);
+    CHECK_LT (play ({}, { { 1023, 0.2f } }, { { 176, 0.0f } }).level, 1.0e-6);
+    CHECK_LT (play ({}, { { 1023, 0.2f } }, { { 1023, -1.0e-7f } }).level, 1.0e-6); // hosts are not always exact
+    CHECK_LT (play ({}, { { 599, 1.0f }, { 600, 0.0f } }).level, 1.0e-6); // nothing was moving
+    CHECK_LT (play ({ { 99, 1.0f }, { 100, 0.9f } }, { { 599, 0.9f }, { 600, 0.0f } }).level, 1.0e-6); // for a long time
     CHECK_NEAR (play ({}, { { 199, 0.0f } }).level, half, 0.01 * half);   // and this is over, so the volume is that of the program
     CHECK_NEAR (play ({ { 524, 1.0f } }, { { 0, 0.0f }, { 10, 1.0f } }).level, half, 0.01 * half); // the same, though the first one was to take 500 samples
-    CHECK_LT (play ({}, { { 99, 1.0f }, { 100, 0.0f } }, false, true).level, 1.0e-6); // what is locked stays where the automation has put it
+    for (const auto& points : { Points { { 99, 1.0f }, { 100, 0.0f } }, Points { { 499, 0.5f }, { 1023, 0.0f } } }) // what is locked follows it all
+        CHECK_LT (play ({}, points, {}, false, true).level, 1.0e-6);
+}
+
+TEST_CASE ("automation: what was moving when the song started somewhere else does not end with a program change there")
+{
+    const std::function<void (MigueloProcessor&)> starts[] { [] (auto& s) { s.reset(); }, [] (auto& s) { s.prepareToPlay (48000.0, 4096); } };
+    for (const auto& start : starts)
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.play (1024);
+        rig.send (volume, { { 1023, 0.5f } });
+        rig.play (1024);
+        start (rig.synth);
+        rig.send (volume, { { 99, 0.5f }, { 100, 0.0f } });
+        rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.half)));
+        rig.play (1024, at (0, note));
+        rig.play (1024);
+        CHECK_LT (rms (rig.sound, 3072, 2048), 1.0e-6);
+    }
+}
+
+TEST_CASE ("automation: what comes together with a program change belongs to the sound before, and what comes later to the new one")
+{
+    // The program change comes at sample 400 of the second block, and in an export it plays at once, whenever it is loaded
+    for (const auto& mode : { std::pair (true, false), std::pair (true, true), std::pair (false, true) })
+        for (const bool isStep : { false, true })
+        {
+            const bool isExport = mode.first, isLoaded = mode.second;
+            const auto play = [isExport, isLoaded, isStep] (int param, const Points& points, const Points& next = {})
+            {
+                Rig rig (isExport);
+                const HalfAndFull programs (rig.synth);
+                rig.play (1024, at (0, note));
+                if (! points.empty()) rig.send (param, points, isStep);
+                rig.play (1024, at (400, juce::MidiMessage::programChange (1, programs.half)));
+                if (isLoaded) rig.synth.update();
+                if (! next.empty()) rig.send (param, next, isStep);
+                for (int i = 0; i < 3; ++i)
+                {
+                    rig.play (1024);
+                    if (isLoaded) rig.synth.update();
+                }
+                return rms (rig.sound, 4096, 1024);
+            };
+            const double half = play (volume, {});
+            CHECK_GT (half, 0.01);
+            const auto jump = [isStep] (int time) { return isStep ? Points { { time, 0.0f } } : Points { { time - 1, 1.0f }, { time, 0.0f } }; };
+            CHECK_NEAR (play (volume, jump (400)), half, 0.01 * half);
+            CHECK_LT (play (volume, {}, jump (100)), 1.0e-6);
+
+            // A list, where the first one is no sound
+            const int voices = oscParam (0, OscVoices);
+            CHECK_LT (play (voices, {}, jump (100)), 1.0e-6);
+
+            // The volume goes down to 0 at the new bar, where the program changes. Many hosts say so only with their next step or block
+            for (const int first : { 16, 48 })
+            {
+                Points curve;
+                for (int time = first; time < 400 + 64; time += 64) curve.push_back ({ time, juce::jmax (0.0f, 1.0f - (float) (time - 16) / 384.0f) });
+                CHECK_NEAR (play (volume, curve), half, 0.01 * half);
+            }
+            if (! isExport) continue; // while playing, the sound before goes on until the program is loaded, and takes with it what comes until then
+            CHECK_NEAR (play (volume, { { 0, 0.4f } }, { { 0, 0.0f } }), half, 0.01 * half);
+            CHECK_NEAR (play (voices, jump (400)), half, 0.01 * half);
+            for (const int param : { volume, voices }) CHECK_LT (play (param, jump (401)), 1.0e-6);
+            CHECK_LT (play (voices, { { 100, 0.0f }, { 500, 0.0f } }), 1.0e-6); // also where the sound before was
+            CHECK_GT (play (volume, { { 380, 1.0f }, { 405, 1.0f } }), 1.9 * half);
+        }
+}
+
+TEST_CASE ("automation: what an export has already goes on when its program is loaded in the middle of a block")
+{
+    struct Loader final : juce::AudioPlayHead
+    {
+        explicit Loader (MigueloProcessor& s) : synth (s) {}
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            synth.update();
+            return {};
+        }
+        MigueloProcessor& synth;
+    };
+    for (const float position : { 0.0f, 1.0f }) // the second one is that of the sound before
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.play (1024, at (0, note));
+        rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.half)));
+        CHECK (rig.synth.getPresets().getCurrent().name == "Full");
+        Loader loader (rig.synth);
+        rig.synth.setPlayHead (&loader);
+        rig.send (volume, { { 500, position } });
+        rig.play (1024);
+        rig.synth.setPlayHead (nullptr);
+        CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * position, 1.0e-3f);
+    }
+}
+
+TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")
+{
+    // AU and LV2 hosts send no times. The volume is moving when the program changes, and the next value may be the end of that,
+    // however long ago the last one was
+    constexpr int size = 2048;
+    const auto play = [] (Rig& rig, float position, const juce::MidiBuffer& events = {})
+    {
+        if (position >= 0.0f) rig.synth.getParam (volume).setValueNotifyingHost (position);
+        rig.play (size, events);
+    };
+    Rig full;
+    play (full, 1.0f, at (0, note));
+    for (int i = 0; i < 5; ++i) play (full, -1.0f);
+    const auto position = [&] (const Rig& rig) { return gainAt (rig.sound, full.sound, rig.sound.size() - 64); }; // in the end
+    for (const float next : { -1.0f, 0.25f })
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        play (rig, 1.0f, at (0, note));
+        play (rig, 0.8f, at (1000, juce::MidiMessage::programChange (1, programs.half)));
+        play (rig, 0.0f);
+        CHECK_NEAR (position (rig), 0.5, 0.01);
+        play (rig, next);
+        const float expected = next < 0.0f ? 0.5f : next;
+        CHECK_NEAR (position (rig), expected, 0.01);
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * expected, 1.0e-3f);
+        play (rig, -1.0f);
+        CHECK_NEAR (position (rig), expected, 0.01);
+    }
+}
+
+TEST_CASE ("automation: an export that ends with a program change leaves the synth with that program")
+{
+    // The volume is moving, so the program is not loaded yet
+    const std::function<void (MigueloProcessor&)> ends[] { [] (auto& s) { s.setNonRealtime (false); }, [] (auto& s) { s.releaseResources(); },
+                                                           [] (auto& s) { s.prepareToPlay (48000.0, 4096); } };
+    for (const auto& end : ends)
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.play (1024);
+        rig.send (volume, { { 1023, 0.2f } });
+        rig.play (1024, at (1000, juce::MidiMessage::programChange (1, programs.half)));
+        rig.synth.update();
+        CHECK (rig.synth.getPresets().getCurrent().name == "Full");
+        end (rig.synth);
+        rig.synth.update();
+        CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+        CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
+    }
+
+    // What has been automated since then stays, too, also if the song starts anew before the program is loaded
+    Rig rig (true);
+    const HalfAndFull programs (rig.synth);
+    rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.half)));
+    rig.send (volume, { { 500, 0.2f } }, true);
+    rig.play (1024);
+    rig.synth.prepareToPlay (48000.0, 4096);
+    rig.play (1024);
+    rig.synth.update();
+    CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+    CHECK_NEAR (rig.synth.getValue (volume), 20.0f, 1.0e-3f);
+}
+
+TEST_CASE ("automation: no controller and no knob holds back a program in an export, for only a curve of the host may go on")
+{
+    Rig rig (true);
+    const HalfAndFull programs (rig.synth);
+    const int cc = rig.synth.getMidiMap().getCcFor (volume);
+    REQUIRE (cc >= 0);
+    for (int move = 0; move < 128; ++move)
+    {
+        rig.synth.setValue (volume, 70.0f); // before the export somebody has turned it
+        rig.synth.prepareToPlay (48000.0, 4096);
+        rig.play (64);
+        rig.play (64, at (0, juce::MidiMessage::controllerEvent (1, cc, move)));
+        rig.synth.update(); // the parameter follows, to all but the last bits
+        rig.play (64, at (0, juce::MidiMessage::programChange (1, move % 2 == 0 ? programs.half : programs.full)));
+        rig.synth.update();
+        CHECK (rig.synth.getPresets().getCurrent().name == (move % 2 == 0 ? "Half" : "Full"));
+    }
 }
 
 TEST_CASE ("automation: the amp envelopes are linked at the sample of the switch")

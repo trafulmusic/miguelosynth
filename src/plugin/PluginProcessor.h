@@ -112,10 +112,13 @@ private:
     void handleMidi (const juce::MidiMessage&);
     void playUntil (int end, float* left, float* right) noexcept;
     void putNextSound() noexcept;
+    void endSoundBefore() noexcept;
     void tellHostOfNewState();
     bool hasFixedPrograms() const;
     bool loadPendingProgram();
     static constexpr int kFactoryProgram = 0x10000; // added to the number of a program that is the factory's in any case
+    static constexpr int kNotYet = 0x20000;         // and to one that an export plays already, but may not load yet: see soundBeforeEnds
+    static constexpr int kUpdatesPerSecond = 60;
 
    #if JUCE_LINUX || JUCE_BSD
     std::optional<juce::MessageManagerLock> messageThreadStands; // for the destructor; the first member is the last to go
@@ -132,10 +135,17 @@ private:
 
     // Audio thread: every parameter as it was last read, normalised and real; and what the engine gets, with the MIDI controllers' latest moves
     std::array<float, (size_t) kNumParams> positions {}, values {}, snapshot {};
-    // An export does not wait until a program is loaded. Until then it plays the next sound instead of what the parameters say,
-    // and on top of it what has been automated since the program change: normalised, -1 = nothing, written on any thread
+    // An export does not wait until a program is loaded. Until then it plays the next sound instead of what the parameters say, and on top
+    // of it what has been automated since the program change: normalised, or one of these. Written on any thread
+    static constexpr float kNotAutomated = -1.0f, kIsIgnored = -2.0f;
     std::array<float, (size_t) kNumParams> nextSound {};
     std::array<std::atomic<float>, (size_t) kNumParams> automated {};
+    // A curve often ends where the program changes, and many hosts say so only with their next step or block. So in an export the sound
+    // before keeps for some milliseconds what is moving at that moment. In samples of the block, 0 = that is over
+    int soundBeforeEnds = 0, samplesPerUpdate = 1;
+    bool isProgramNew = false; // it came in this block
+    std::array<int64_t, (size_t) kNumParams> movedAt {}; // by the host, in samples like the start of this block
+    int64_t blockFrom = 0;
     bool playsNextSound = false, nextSoundMovesWheel = false;
     std::atomic<float> guiPitchBend { 0.0f }, guiModWheel { 0.0f };
     std::atomic<bool> guiPitchBendDirty { false }, guiModWheelDirty { false };

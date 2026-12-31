@@ -300,7 +300,9 @@ Fixed functions: note, velocity, *aftertouch*, pitch wheel, CC 1 (modulation whe
 and program change, which chooses among 128 presets of the current bank: the first ones or, if the one that sounds is further
 on, those of its stretch (from 129 to 256…). With the VST3 version, it is the music program that decides whether it translates
 these messages. Its own list of programs also shows those of the current bank and changes with it; with the AU and LV2
-versions, where it is read only once, it always shows the factory ones.
+versions, where it is read only once, it always shows the factory ones. What is automated after a program change counts for the
+new sound; what comes at that very moment, still for the one before. While you play, so does what comes in the first hundredths
+of a second, until the new sound has loaded.
 
 The factory assignment:
 

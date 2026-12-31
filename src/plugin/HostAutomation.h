@@ -17,8 +17,8 @@ class HostAutomation
 {
 public:
     /** The parameter goes to its position in a line from one sample to another, which may be one of the next block. If they are the same, it
-        jumps. The parameter -1 means that whoever plays the moves has crossed out this one. */
-    struct Move { int start, end, param; float position; int number; };
+        jumps. The parameter -1 means that whoever plays the moves has crossed out this one. The host's point was at the time. */
+    struct Move { int start, end, param; float position; int number, time; };
 
     HostAutomation();
     /** Starts afresh. The engine takes so many samples for a jump. */
@@ -30,6 +30,8 @@ public:
     void makeMoves (int numSamples) noexcept;
     /** In the order of their start. */
     std::vector<Move>& getMoves() noexcept { return moves; }
+    /** Where a parameter with moves has gone with the last one of them. */
+    float getLatest (int param) const noexcept { return last[(size_t) param].position; }
 
 private:
     struct Point { int param, time; float position; bool isStep; };

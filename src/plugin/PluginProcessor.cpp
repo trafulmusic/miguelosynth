@@ -113,7 +113,7 @@ MigueloProcessor::MigueloProcessor (int factoryPreset)
     vst3Programs.setNames (presets.getProgramNames());
 
     positions.fill (-1.0f); // none of them has been read
-    startTimerHz (60);
+    startTimerHz (kUpdatesPerSecond);
 }
 
 MigueloProcessor::~MigueloProcessor()
@@ -162,7 +162,9 @@ void MigueloProcessor::parameterGestureChanged (int index, bool starts)
 /** Comes on the thread that moves the parameter. What neither a preset nor a controller moves is automation. */
 void MigueloProcessor::parameterValueChanged (int index, float position)
 {
-    if (! presets.isApplying() && ! midiMap.isFlushing()) automated[(size_t) index].store (juce::jlimit (0.0f, 1.0f, position));
+    const bool isPuttingBack = programIsLoading.load() && juce::MessageManager::existsAndIsCurrentThread(); // see loadPendingProgram()
+    auto& latest = automated[(size_t) index];
+    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack && latest.load() > kIsIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
 }
 
 void MigueloProcessor::setValue (int index, float realValue)
@@ -204,12 +206,14 @@ void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
     engine.forceUltra (isNonRealtime() && isExportUltra());
     engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
     hostAutomation.prepare (juce::roundToInt (Engine::kGlideSeconds * sampleRate));
+    samplesPerUpdate = juce::jmax (1, juce::roundToInt (sampleRate / kUpdatesPerSecond));
+    endSoundBefore();
     isFirstBlock = true;
     readParameters();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
 }
 
-void MigueloProcessor::releaseResources() {}
+void MigueloProcessor::releaseResources() { endSoundBefore(); }
 
 void MigueloProcessor::reset()
 {
@@ -262,6 +266,7 @@ const juce::String MigueloProcessor::getProgramName (int program)
 void MigueloProcessor::setCurrentProgram (int program)
 {
     midiMap.forgetPendingMoves (presets.getLocks()); // what was moved before belongs to the sound before
+    for (auto& position : automated) position.store (kIsIgnored);
     wheelSinceProgram.store (-1.0f);
     pendingProgram.store (hasFixedPrograms() ? program + kFactoryProgram : program);
     if (! juce::MessageManager::existsAndIsCurrentThread()) // update() will do it
@@ -279,12 +284,22 @@ void MigueloProcessor::setCurrentProgram (int program)
 /** Message thread. False if there was none. */
 bool MigueloProcessor::loadPendingProgram()
 {
-    if (pendingProgram.load() < 0) return false;
+    if (const int waiting = pendingProgram.load(); waiting < 0 || (waiting >= kNotYet && isNonRealtime())) return false;
     programIsLoading.store (true); // first this: an export looks at both, and one of them must say that the sound is still to come
-    const int program = pendingProgram.exchange (-1); // before it is loaded, so that the next one is not lost if it arrives meanwhile
+    const int program = pendingProgram.exchange (-1) % kNotYet; // before it is loaded, so that the next one is not lost if it arrives meanwhile
     if (program >= kFactoryProgram) presets.loadFactoryPreset (program - kFactoryProgram);
     else                            presets.loadProgram (program);
     if (const float wheel = wheelSinceProgram.load(); wheel >= 0.0f) setModWheelFromGui (wheel); // it came after the program change
+    for (size_t i = 0; i < params.size(); ++i) // and so did this, which an export has played already. The host may be going on with it
+    {
+        auto& param = *params[i];
+        float latest, done = -1.0f;
+        while ((latest = automated[i].load()) >= 0.0f && ! juce::exactlyEqual (latest, done))
+        {
+            if (! juce::exactlyEqual (param.convertFrom0to1 (latest), param.convertFrom0to1 (param.getValue()))) param.setValueNotifyingHost (latest);
+            done = latest;
+        }
+    }
     programIsLoading.store (false);
     return true;
 }
@@ -299,6 +314,18 @@ void MigueloProcessor::putNextSound() noexcept
             if (const float position = automated[i].load(); position >= 0.0f) nextSound[i] = params[i]->convertFrom0to1 (position);
             snapshot[i] = nextSound[i];
         }
+}
+
+/** After a program change in an export: from now on all of the host's automation is for the new sound, which can be loaded. */
+void MigueloProcessor::endSoundBefore() noexcept
+{
+    if (int program = pendingProgram.load(); program >= kNotYet)
+    {
+        for (auto& position : automated)
+            if (position.load() <= kIsIgnored) position.store (kNotAutomated);
+        pendingProgram.compare_exchange_strong (program, program - kNotYet);
+    }
+    soundBeforeEnds = 0;
 }
 
 /** Takes over what the parameters say now. Only those that have moved are converted. */
@@ -327,7 +354,12 @@ void MigueloProcessor::playUntil (int end, float* left, float* right) noexcept
             const float value = params[k]->convertFrom0to1 (m.position); // what the parameter says, to the last bit: see the end of processBlock()
             const bool isNew = ! juce::exactlyEqual (value, snapshot[k]);
             if (isNew && m.start > playedTo) break; // a curve that stays where it is does not cut the block
-            automated[k].store (m.position); // a program change in this block has forgotten it
+            if (isNew) movedAt[k] = blockFrom + m.time;
+            if (playsNextSound)
+            {
+                if (automated[k].load() <= kIsIgnored && m.time < soundBeforeEnds) continue;
+                automated[k].store (hostAutomation.getLatest (m.param)); // a program change in this block has forgotten it
+            }
             if (! isNew) continue;
             snapshot[k] = value;
             engine.moveParam (snapshot.data(), m.param, m.end - m.start);
@@ -355,28 +387,40 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
     else if (m.isProgramChange())
     {
         const int program = m.getProgramChangeNumber();
-        if (isNonRealtime()) // an export is faster than the timer
+        const bool isExport = isNonRealtime(); // which is faster than the timer
+        std::optional<float> wheel;
+        const bool playsAtOnce = isExport && presets.getProgramValues (program, nextSound, wheel);
+        if (isExport && ! playsAtOnce && playsNextSound) return; // there is no such program, and the one before must still be loaded
+
+        // What the controllers do from now on is for the new sound, and in an export so is what the host moves, unless that is the end of a
+        // curve. While playing, the program is loaded in some milliseconds, and nothing that comes before then stays
+        const auto& locks = presets.getLocks();
+        midiMap.forgetPendingMoves (locks);
+        soundBeforeEnds = 0;
+        for (int i = 0; i < kNumParams; ++i)
         {
-            std::optional<float> wheel;
-            if (presets.getProgramValues (program, nextSound, wheel))
-            {
-                presets.getLocks().keep (snapshot.data(), nextSound.data());
-                for (auto& position : automated) position.store (-1.0f);
-                for (size_t i = 0; i < nextMove; ++i) // but a line that is under way goes on
-                    if (const auto& move = hostAutomation.getMoves()[i]; move.param >= 0)
-                        automated[(size_t) move.param].store (move.end > playedTo ? move.position : -1.0f);
-                putNextSound();
-                engine.setParams (snapshot.data());
-                const bool wasMoved = playsNextSound ? nextSoundMovesWheel : presets.hasMovedWheel(); // see PresetManager::placeWheel()
-                if (wheel.has_value() || wasMoved) engine.modWheel (wheel.value_or (0.0f));
-                nextSoundMovesWheel = wheel.has_value();
-                playsNextSound = true;
-            }
-            else if (playsNextSound) return; // there is no such program, and the one before must still be loaded
+            const auto moved = movedAt[(size_t) i];
+            const bool isMoving = moved == blockFrom || blockFrom + playedTo - moved <= samplesPerUpdate;
+            const bool isEnding = isMoving && paramInfo (i).type == ParamType::Float && ! locks.isLocked (i);
+            automated[(size_t) i].store (playsAtOnce && ! isEnding ? kNotAutomated : kIsIgnored);
+            if (playsAtOnce && isEnding) soundBeforeEnds = playedTo + samplesPerUpdate;
         }
-        midiMap.forgetPendingMoves (presets.getLocks()); // those that come from now on are for the new sound
+        isProgramNew = true;
+        if (playsAtOnce)
+        {
+            locks.keep (snapshot.data(), nextSound.data());
+            putNextSound();
+            engine.setParams (snapshot.data());
+            for (auto& move : hostAutomation.getMoves()) // the sound before had these, and the others may only change the new one
+                if (move.time <= playedTo) move.param = -1;
+            nextMove = 0;
+            const bool wasMoved = playsNextSound ? nextSoundMovesWheel : presets.hasMovedWheel(); // see PresetManager::placeWheel()
+            if (wheel.has_value() || wasMoved) engine.modWheel (wheel.value_or (0.0f));
+            nextSoundMovesWheel = wheel.has_value();
+            playsNextSound = true;
+        }
         wheelSinceProgram.store (-1.0f);
-        pendingProgram.store (program);
+        pendingProgram.store (playsAtOnce ? program + kNotYet : program); // what is automated in the rest of the block has to stay, too
     }
     else if (m.isAllNotesOff())      engine.allNotesOff();
     else if (m.isAllSoundOff())      engine.allSoundOff();
@@ -429,17 +473,30 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true); // merges the on-screen keyboard
 
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
-    if (pendingProgram.load() < 0 && ! programIsLoading.load()) playsNextSound = false; // the parameters have followed
+    const bool isLoading = pendingProgram.load() >= 0 || programIsLoading.load();
+    if (! isLoading) playsNextSound = false; // the parameters have followed
     const auto before = snapshot;
     readParameters();
     if (playsNextSound) putNextSound();
     hostAutomation.makeMoves (numSamples);
+    for (const auto& m : hostAutomation.getMoves()) // the wrappers say nothing if the parameter is there, but a program may move it at any time
+        if (auto& latest = automated[(size_t) m.param]; latest.load() > kIsIgnored) latest.store (hostAutomation.getLatest (m.param));
     // The parameters are at the end of the block already. It starts where they were, but the first one of all where the first line leads:
     // nobody has heard anything yet
-    const bool isFirst = numSamples > 0 && std::exchange (isFirstBlock, false);
+    const bool isFirst = isFirstBlock;
+    isFirstBlock = isFirst && numSamples == 0;
     for (auto m = hostAutomation.getMoves().crbegin(); m != hostAutomation.getMoves().crend(); ++m)
         snapshot[(size_t) m->param] = isFirst && m->start == 0 ? params[(size_t) m->param]->convertFrom0to1 (m->position) : before[(size_t) m->param];
     const auto held = midiMap.apply (moves, snapshot.data());
+    if (isFirst) // nothing is moving yet
+    {
+        movedAt.fill (std::numeric_limits<int>::min());
+        if (! isLoading)
+            for (auto& position : automated) position.store (kNotAutomated);
+    }
+    else
+        for (size_t i = 0; i < snapshot.size(); ++i) // the parameters without times. A program that has been loaded is no move
+            if (! juce::exactlyEqual (snapshot[i], before[i]) && ! juce::exactlyEqual (automated[i].load(), kNotAutomated)) movedAt[i] = blockFrom;
     for (auto& m : hostAutomation.getMoves())
         if (held[(size_t) m.param]) m.param = -1;
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
@@ -471,6 +528,11 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         handleMidi (metadata.getMessage());
     }
     playUntil (numSamples, left, right);
+    blockFrom += numSamples;
+    // Hosts with one value per block send the next one with the next block, however long this one was
+    if (soundBeforeEnds > 0) soundBeforeEnds = juce::jmax (soundBeforeEnds - numSamples, isProgramNew ? 1 : 0);
+    if (soundBeforeEnds == 0) endSoundBefore();
+    isProgramNew = false;
 
     midi.clear();
 

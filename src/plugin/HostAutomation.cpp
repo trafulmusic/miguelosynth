@@ -78,7 +78,7 @@ void HostAutomation::makeMoves (int numSamples) noexcept
         }
         if (k.isOncePerBlock) continue;
 
-        Move m { time, time, p.param, p.position, (int) moves.size() };
+        Move m { time, time, p.param, p.position, (int) moves.size(), time };
         if (paramInfo (p.param).type == ParamType::Float) // lists and switches always jump
         {
             if ((p.isStep || k.isSampled) && distance <= glideSamples) m.end = time + distance;
