@@ -66,8 +66,8 @@ envelopes, arpeggiator and effects copy their settings and paste them into anoth
 B2, for example.
 
 In the VST3 and CLAP versions, automation follows the curve of the music program with blocks (buffers) of any size, and a jump
-sounds exactly where it is drawn. The AU and LV2 versions get a single value per block: the smaller the block, the closer they are
-to the curve.
+sounds exactly where it is drawn, if the program sends every value with its exact time. Some send only one per block, and the AU
+and LV2 versions never get more than one: in those cases, the smaller the block, the closer to the curve.
 
 On Linux, a click on the plug-in takes the keyboard away from the music program: click on that before you use its shortcuts.
 
@@ -252,8 +252,8 @@ comment); the categories are on the left. The arrow keys change the preset while
   favourites.
 - **Save as…** — name, category, author, comment and bank. Typing the name of a bank that does not exist creates it. **Revert** —
   goes back to what was saved.
-- **Right click** on a preset — rename it (also with `F2`), give it a star or take it away, copy it, paste another one before it
-  or in its place, or delete it.
+- **Right click** on a preset — give it a star or take it away, and copy it. If it is your own, also rename it (or press `F2`),
+  delete it, and paste another one: in a bank that is a single file, before it or in its place; in the others, as a new preset.
 - **Delete** — deletes a preset of your own or, if a bank of your own other than *My presets* is chosen, also the whole bank. In
   *Favourites* it can take away just the star.
 - **Copy / Paste** — a complete preset, also between two windows of Miguelo Synth or in a message: it travels as text.

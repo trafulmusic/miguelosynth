@@ -66,8 +66,8 @@ filtros, envolventes, arpegiador y efectos copian sus ajustes y los pegan en otr
 al B2.
 
 En las versiones VST3 y CLAP, la automatización sigue la curva del programa de música con cualquier tamaño de bloque (*buffer*), y
-un salto suena justo donde está dibujado. A las versiones AU y LV2 llega un solo valor por bloque: cuanto más pequeño el bloque,
-más fieles son a la curva.
+un salto suena justo donde está dibujado, si el programa manda cada valor con su momento exacto. Algunos mandan uno solo por
+bloque, y a las versiones AU y LV2 nunca llega más de uno: en esos casos, cuanto más pequeño el bloque, más fiel a la curva.
 
 En Linux, un clic en el plugin le quita el teclado al programa de música: conviene hacer clic en él antes de usar sus atajos.
 
@@ -248,8 +248,8 @@ comentario); a la izquierda están las categorías. Las flechas del teclado camb
   banco, no entre los favoritos.
 - **Save as…** — nombre, categoría, autor, comentario y banco. Escribir un banco que no existe lo crea. **Revert** — vuelve a
   lo guardado.
-- **Clic derecho** en un preset — cambiarle el nombre (también con `F2`), ponerle o quitarle la estrella, copiarlo, pegar otro
-  delante o en su lugar, o borrarlo.
+- **Clic derecho** en un preset — ponerle o quitarle la estrella y copiarlo. Si es propio, también cambiarle el nombre (o con
+  `F2`), borrarlo y pegar otro: en un banco de un solo archivo, delante de él o en su lugar; en los demás, como un preset nuevo.
 - **Delete** — borra un preset propio o, si está elegido un banco propio que no sea *My presets*, también el banco entero. En
   *Favourites* puede quitar solo la estrella.
 - **Copy / Paste** — un preset completo, también entre dos ventanas de Miguelo Synth o en un mensaje: viaja como texto.

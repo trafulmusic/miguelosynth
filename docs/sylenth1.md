@@ -17,7 +17,8 @@ La categoría se deduce del nombre (`BS` → *Bass*, `LD` → *Lead*, `PL` → *
 
 **De dónde sacar los archivos.** Desde Sylenth1, en su menú: guardar el preset o el banco. Los bancos que se compran o se
 descargan suelen venir ya como `.fxb` o `.fxp`. Se leen los formatos de las versiones 2 y 3. Si un archivo es de una versión más
-nueva y trae valores que aquí no se conocen, se importa lo demás y el comentario del preset lo avisa.
+nueva que solo agrega valores al final de cada preset, se importa lo demás y el comentario del preset lo avisa. Si cambió algo
+más, la ventana dice que no conoce esa versión.
 
 ## Qué se traduce
 
