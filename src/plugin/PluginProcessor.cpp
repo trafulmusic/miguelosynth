@@ -447,6 +447,7 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         {
             engine.modWheel (value);
             wheelSinceProgram.store (value);
+            guiModWheelDirty.store (false); // where a program has put it is older, also if that is being loaded right now
         }
         else if (cc == 11)  engine.expression (value);
         else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);

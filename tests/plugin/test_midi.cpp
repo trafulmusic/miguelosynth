@@ -351,6 +351,34 @@ TEST_CASE ("midi: a wheel message after a program change is stronger than the po
     CHECK_NEAR (change (up, 5), 5.0f, 1.0e-3f);
 }
 
+TEST_CASE ("midi: a wheel message counts also if it comes while the program before it is being loaded")
+{
+    struct Loader final : juce::AudioPlayHead
+    {
+        explicit Loader (MigueloProcessor& s) : synth (s) {}
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            synth.update(); // what the message thread does while this block is being played
+            return {};
+        }
+        MigueloProcessor& synth;
+    };
+    for (const bool isExport : { false, true })
+    {
+        Rig rig;
+        rig.synth.getPresets().loadFactoryPreset (5);
+        rig.synth.setNonRealtime (isExport);
+        rig.play (Rig::program (3));
+        Loader loader (rig.synth);
+        rig.synth.setPlayHead (&loader);
+        rig.play (Rig::controller (1, 32, 100));
+        rig.synth.setPlayHead (nullptr);
+        CHECK (rig.synth.getPresets().getCurrentProgram() == 3);
+        rig.play();
+        CHECK_NEAR (rig.synth.getTelemetry().modWheel.load(), 32.0f / 127.0f, 1.0e-6f);
+    }
+}
+
 TEST_CASE ("midi: an export plays a program at once, also while the one before is still being loaded")
 {
     // With one difference the older program has moved everything when the newer one arrives. With two it goes on moving
