@@ -25,7 +25,7 @@ struct ModRange { float low = 0.0f, high = 0.0f; };
     the entries for both parts stay empty: they count in A and in B. It can be more than the knob has left, since only the sum is
     limited. An LFO takes its gain from the block before, so a source that jumps can lead further for a moment; and after the last
     note a Poly LFO stands still with the gain that it had, so the wheels can lead an effect further until the next one. Never
-    allocates, and takes about a microsecond, or some more if an LFO moves a gain. */
+    allocates, and takes about a microsecond, or some tens at most if an LFO moves a gain. */
 std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSettings&);
 
 /** How far a modulation of 1 turns the knob of a destination, as a share of its whole way. 0 for Pitch, which has no knob.

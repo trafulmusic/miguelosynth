@@ -70,7 +70,7 @@ std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSetti
 
     // The LFOs can move their own gain. Their ranges grow from nothing until they hold themselves, as in the engine; if that
     // takes too long, they come down from the widest ones instead, which can leave them too wide but never too narrow
-    constexpr int patience = 50;
+    constexpr int patience = 300;
     constexpr ModRange widest { -1.0e6f, 1.0e6f }; // output() has a limit
     bool moves = true;
     for (int round = 0; moves && round < 2 * patience; ++round)

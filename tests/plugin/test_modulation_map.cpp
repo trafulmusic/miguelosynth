@@ -261,7 +261,7 @@ TEST_CASE ("modulation map: an LFO that moves its own gain")
 {
     // Every control block goes by the one before: a gain feeds on itself until it settles, or gets to the limit of 4
     struct Case { float gain, amount; double most; };
-    for (const auto& c : { Case { 100.0f, 50.0f, 0.5 }, Case { 40.0f, -80.0f, 0.8 }, Case { 10.0f, 100.0f, 4.0 }, Case { 10.0f, 99.0f, 3.96 }, Case { 0.0f, 100.0f, 0.0 } })
+    for (const auto& c : { Case { 100.0f, 50.0f, 0.5 }, Case { 40.0f, -80.0f, 0.8 }, Case { 10.0f, 100.0f, 4.0 }, Case { 10.0f, 99.0f, 3.96 }, Case { 2.0f, 97.0f, 0.3233 }, Case { 0.0f, 100.0f, 0.0 } })
     {
         auto v = init();
         set (v, { { lfoParam (0, LfoWaveform), (float) LfoWave::Pulse }, { lfoParam (0, LfoRate), 8.0f }, { lfoParam (0, LfoGain), c.gain } });
@@ -323,8 +323,8 @@ TEST_CASE ("modulation map: speed of the ranges")
     std::vector<PatchSettings> patches;
     for (const auto& p : PresetLibrary::getFactoryPresets()) patches.push_back (decode (p.values));
     auto slowest = init(); // an LFO that needs thousands of rounds until its gain settles
-    slowest[(size_t) lfoParam (0, LfoGain)] = 1.0f;
-    connect (slowest, lfoParam (0, LfoDest1), ModDest::Lfo1Gain, 99.9f);
+    slowest[(size_t) lfoParam (0, LfoGain)] = 0.02f;
+    connect (slowest, lfoParam (0, LfoDest1), ModDest::Lfo1Gain, 99.99f);
     auto nanoseconds = [] (const std::vector<PatchSettings>& all)
     {
         double best = 1.0e9;
