@@ -86,7 +86,7 @@ private:
     std::function<void()> close;
     std::vector<int> visible;       // preset indices that pass the filter
     std::vector<PresetInfo> leaving; // have lost their star among the favourites, and stay until the list is another one
-    int lastCurrent = -2;           // the preset that was the current one when the list was made
+    std::pair<int, juce::String> lastCurrent { -1, {} }; // load count and name of the current preset when the list was made. Its place says nothing: others before it come and go
     std::vector<Bank> banks;        // in the order of the selector
     Bank bank;
     juce::String category;          // empty = all

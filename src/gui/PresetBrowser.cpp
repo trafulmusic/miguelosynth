@@ -409,8 +409,9 @@ void PresetBrowser::applyFilter()
 
     const int current = presets.getCurrentIndex(), row = getCurrentRow();
     const juce::ScopedValueSetter<bool> guard (updatingSelection, true);
-    // Who gives stars far away from the current preset wants to stay there. Everybody else sees it, with those that follow
-    const bool isAnother = std::exchange (lastCurrent, current) != current && row >= 0, staysThere = ! changed && ! isAnother;
+    // Who gives stars far away from the current preset, or deletes something there, wants to stay there. Everybody else sees it, with those that follow
+    const std::pair latest (presets.getLoadCount(), presets.getCurrent().name);
+    const bool isAnother = std::exchange (lastCurrent, latest) != latest && row >= 0, staysThere = ! changed && ! isAnother;
     if (row >= 0) list.selectRow (row, staysThere);
     else          list.deselectAllRows();
     if (! staysThere) list.scrollToEnsureRowIsOnscreen (std::max (row, 0)); // a new list would begin somewhere in the middle

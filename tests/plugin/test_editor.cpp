@@ -1201,6 +1201,33 @@ TEST_CASE ("editor: a star far away from the current preset does not move the li
     CHECK (browser.getTopRow() <= 5);
 }
 
+TEST_CASE ("editor: the list stays where it is while other presets come and go, and follows the current one")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    const int first = presets.getNumPresets();
+    for (int i = 10; i < 50; ++i) CHECK (presets.saveUserPreset ("Sound " + juce::String (i), "Bass", {}, {}, {}, false).wasOk());
+    const Window window (synth);
+    const Browser browser (window);
+    browser.show ("My presets");
+    const auto goesTo = [&] (const juce::Result& result)
+    {
+        CHECK (result.wasOk());
+        browser.update();
+        return browser.getTopRow();
+    };
+    browser.list->getViewport()->setViewPosition (0, 0);
+    CHECK (goesTo (presets.deletePreset (first + 2)) == 0);
+    CHECK (goesTo (presets.renamePreset (first + 3, "Zebra")) == 0);
+    CHECK (presets.getCurrent().name == "Sound 49" && browser.list->getSelectedRow() == 37);
+
+    // Its own new name or category takes it elsewhere
+    CHECK (goesTo (presets.renamePreset (presets.getCurrentIndex(), "Zoo")) > 20);
+    CHECK (goesTo (presets.renamePreset (presets.getCurrentIndex(), "Ape")) == 0);
+    CHECK (goesTo (presets.saveUserPreset ("Ape", "User", {}, {}, {}, true)) > 20);
+}
+
 TEST_CASE ("editor: without any favourites their list says how to get one")
 {
     const CleanFolder clean;
