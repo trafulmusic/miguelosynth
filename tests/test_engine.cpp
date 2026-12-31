@@ -799,7 +799,7 @@ TEST_CASE ("engine: a switch while a note sounds does not click")
     }
 }
 
-TEST_CASE ("engine: a connection made while a note sounds does not go through what was left in its amount")
+TEST_CASE ("engine: a connection made by hand while a note sounds does not go through what was left in its amount")
 {
     const auto pitchOf = [] (const Rig& s) { return std::fabs (s.e->telemetry().modulation[(size_t) ModDest::PitchA].load()); };
     struct Case { int amount, dest, source; };
@@ -817,6 +817,7 @@ TEST_CASE ("engine: a connection made while a note sounds does not go through wh
             s.play (0.3);
             CHECK (pitchOf (s) == 0.0f);
 
+            s.e->bringIn (c.amount);
             s[c.amount] = 10.0f;
             if (wait > 0) s.play (wait / s.rate, wait);
             s[c.source >= 0 ? c.source : c.dest] = (float) (c.source >= 0 ? (int) ModSource::Velocity : (int) ModDest::PitchA);
@@ -826,6 +827,34 @@ TEST_CASE ("engine: a connection made while a note sounds does not go through wh
             CHECK_GT (now, 0.01f);
             CHECK_LT (most, now * 1.001f);
         }
+}
+
+TEST_CASE ("engine: a song that makes a connection finds its amount where it is, also one that is on its way")
+{
+    const int amount = miscParam (0, MiscAmount1), dest = miscParam (0, MiscDest1);
+    const auto pitchOf = [] (const Rig& s) { return s.e->telemetry().modulation[(size_t) ModDest::PitchA].load(); };
+    for (const bool isCurve : { false, true }) // or one jump, as with a program
+    {
+        Rig made, makes;
+        for (auto* s : { &made, &makes })
+        {
+            (*s)[miscParam (0, MiscSource)] = (float) ModSource::Velocity;
+            (*s)[amount] = 100.0f;
+        }
+        made[dest] = (float) ModDest::PitchA;
+        makes.e->bringIn (miscParam (1, MiscAmount1)); // another one that never comes
+        float last = 0.0f;
+        for (int block = 0; block < 100; ++block)
+        {
+            if (block == 20) for (auto* s : { &made, &makes }) s->on (60);
+            if (isCurve || block == 50) for (auto* s : { &made, &makes }) (*s)[amount] = isCurve ? 100.0f - (float) block : 10.0f;
+            if (block == 50) makes[dest] = (float) ModDest::PitchA;
+            for (auto* s : { &made, &makes }) s->play (64.0 / s->rate, 64);
+            if (block >= 50) CHECK (pitchOf (makes) == pitchOf (made));
+            last = pitchOf (made);
+        }
+        CHECK_GT (last, 0.01f);
+    }
 }
 
 TEST_CASE ("engine: steps, accents and restarted LFOs do not click")

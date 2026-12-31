@@ -20,6 +20,7 @@
 #include "fx/StereoDelay.h"
 
 #include <array>
+#include <atomic>
 
 namespace miguelo
 {
@@ -41,6 +42,9 @@ public:
         so many samples. A line that is steeper than the whole knob in the time of a glide is a jump: it glides, and not towards its end but
         towards wherever the lines after it are meanwhile. Lists and switches change at once. */
     void moveParam (const float* values, int index, int samples);
+    /** Any thread: somebody is about to make the connection with this amount by hand. It will come in from nothing, as nobody has heard yet
+        what was left in the amount, and nobody should on the way. What a song does with lists and amounts goes on as it always has. */
+    void bringIn (int amountParam) noexcept;
     static constexpr float kGlideSeconds = 0.012f; // of a value that jumps while a note sounds
     void setTransport (const Transport&);
     /** Ultra quality whatever the patch says, from the next setParams() on: a host that writes a file has all the time in the world. */
@@ -104,6 +108,7 @@ private:
     std::array<int, (size_t) kNumParams> lineLeft {};         // samples until the line is at its target, 0 = there is none
     std::array<bool, (size_t) kNumParams> moved {};           // at the start of the last block
     bool snapParams = true;
+    std::atomic<uint32_t> connectionsToCome { 0 };            // bringIn(): a bit for each
     PatchSettings patch;
     ArpSettings arpSettings;
 

@@ -556,6 +556,28 @@ TEST_CASE ("editor: knobs show how far modulation moves them, and where they are
     check (effect, true);
 }
 
+TEST_CASE ("editor: an LFO dragged onto a knob while a note sounds does not go through what was left in its amount")
+{
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 64);
+    synth.setValue (lfoParam (0, LfoWaveform), (float) LfoWave::Pulse); // always at one of its ends
+    synth.setValue (lfoParam (0, LfoRate), 0.1f);
+    for (const int amount : { LfoAmount1, LfoAmount2 }) synth.setValue (lfoParam (0, amount), 100.0f);
+    const Window editor (synth);
+    juce::AudioBuffer<float> audio (2, 64);
+    juce::MidiBuffer midi (juce::MidiMessage::noteOn (1, 48, 1.0f));
+    const auto play = [&] { synth.processBlock (audio, midi); midi.clear(); return std::fabs (synth.getTelemetry().modulation[(size_t) ModDest::PanA].load()); };
+    for (int block = 0; block < 100; ++block) play();
+
+    TitleDrag drag (*editor, lfoParam (0, LfoGain));
+    drag.to (control (*editor, oscParam (0, OscPan)));
+    drag.letGo();
+    float most = 0.0f, last = 0.0f;
+    for (int block = 0; block < 50; ++block) most = std::max (most, last = play());
+    CHECK_GT (last, 0.01f);
+    CHECK_LT (most, last * 1.001f);
+}
+
 TEST_CASE ("editor: a knob is drawn again only when its modulation has moved")
 {
     struct Counter : juce::CachedComponentImage

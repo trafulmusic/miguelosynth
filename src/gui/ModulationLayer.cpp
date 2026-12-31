@@ -80,6 +80,7 @@ void ModulationLayer::connect (ModSource source, ModDest dest)
     {
         auto& undo = context.processor.getUndoManager();
         undo.beginNewTransaction();
+        context.processor.bringIn (offer.connection.amountParam);
         for (const auto& [param, value] : offer.changes) context.processor.setValue (param, value);
         undo.beginNewTransaction();
     }

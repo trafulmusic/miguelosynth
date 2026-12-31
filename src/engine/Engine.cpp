@@ -116,9 +116,10 @@ void Engine::setParams (const float* values, int samplesToNext)
     for (const auto& v : voices) anySounding = anySounding || v.isActive();
     const bool isFirst = std::exchange (snapParams, false);
 
+    const uint32_t toCome = connectionsToCome.load();
     const auto isMade = [this] (const Connection& c) { return (c.source < 0 || p[(size_t) c.source] > 0.0f) && p[(size_t) c.dest] > 0.0f; };
-    std::array<bool, kConnections.size()> wasMade;
-    std::transform (kConnections.begin(), kConnections.end(), wasMade.begin(), isMade);
+    std::array<bool, kConnections.size()> wasMade {};
+    if (toCome != 0) std::transform (kConnections.begin(), kConnections.end(), wasMade.begin(), isMade);
 
     bool changed = false;
     for (int i = 0; i < kNumParams; ++i)
@@ -143,17 +144,25 @@ void Engine::setParams (const float* values, int samplesToNext)
         else if (p[k] != target[k])
             startGliding (i);
     }
-    // A new connection comes in from nothing. Nobody has heard yet what was left in its amount, and nobody should on the way
-    for (size_t c = 0; c < kConnections.size(); ++c)
+    for (uint32_t c = 0; toCome != 0 && c < kConnections.size(); ++c)
     {
+        const uint32_t bit = 1u << c;
+        if ((toCome & bit) == 0 || ! isMade (kConnections[c])) continue;
         const auto k = (size_t) kConnections[c].amount;
-        if (! wasMade[c] && isMade (kConnections[c]) && p[k] != target[k] && lineLeft[k] == 0) p[k] = 0.0f;
+        if (! wasMade[c] && p[k] != target[k] && lineLeft[k] == 0) p[k] = 0.0f;
+        connectionsToCome.fetch_and (~bit);
     }
     if (isFirst) { numGliding = 0; lineLeft.fill (0); }
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump
     if (changed || patch.revision == 0) decodeParams();
     const int quality = alwaysUltra ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
     if (activeQuality != quality) applyQuality (quality);
+}
+
+void Engine::bringIn (int amountParam) noexcept
+{
+    for (uint32_t c = 0; c < kConnections.size(); ++c)
+        if (kConnections[c].amount == amountParam) connectionsToCome.fetch_or (1u << c);
 }
 
 void Engine::moveParam (const float* values, int index, int samples)

@@ -45,6 +45,8 @@ public:
     float getValue (int index) const { return getParam (index).convertFrom0to1 (getParam (index).getValue()); }
     /** Sets a real (not normalised) value as one complete, undoable host gesture. */
     void setValue (int index, float realValue);
+    /** Before the values of a connection that somebody makes by hand: so it comes in from nothing, also while a note sounds. */
+    void bringIn (int amountParam) { engine.bringIn (amountParam); }
 
     /** On-screen wheels. Thread-safe; merged with incoming MIDI (last one wins). */
     void setPitchBendFromGui (float bipolar);
