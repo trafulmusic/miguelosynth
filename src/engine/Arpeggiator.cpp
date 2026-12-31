@@ -213,15 +213,12 @@ Arpeggiator::NextStep Arpeggiator::findNextStep (const Clock& c, int pos) const
     const double toEnd = (1.0 - progress) * c.samples (length);
     if (! c.onGrid) return { isDue ? 0.0 : toEnd, ! length.isSecond };
 
-    const double now = c.position (pos), grid = c.nextStep.straight, swing = c.nextStep.swing;
+    const double now = c.position (pos), end = now + toEnd * c.quartersPerSample, grid = c.nextStep.straight, swing = c.nextStep.swing;
     double line = 0.0;
-    if (length.synced) // back to its own grid after a late start or a jump
-        line = std::ceil (c.straightSteps (length, pos) + 1.0 - progress - (1.0 - kMinStepProgress));
+    if (length.synced) // back to its own grid after a late start or a jump. A tie without swing goes as in version 1.0, to the last bit
+        line = std::ceil ((length.swing > 0.0 ? c.straightSteps (length, pos) + 1.0 - progress : end / length.straight) - (1.0 - kMinStepProgress));
     if (! length.synced || length.straight != grid) // on to the first line of another one
-    {
-        const double end = length.synced ? toSwung (line, length.swing) * length.straight : now + toEnd * c.quartersPerSample;
-        line = std::ceil (toStraight (end / grid, swing) - 1.0e-6);
-    }
+        line = std::ceil (toStraight ((length.synced ? toSwung (line, length.swing) * length.straight : end) / grid, swing) - 1.0e-6);
     return { isDue ? 0.0 : (toSwung (line, swing) * grid - now) / c.quartersPerSample, isOdd (line) };
 }
 
