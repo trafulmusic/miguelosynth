@@ -303,6 +303,91 @@ TEST_CASE ("Oscillator: two opposite saws make a clean pulse of any width")
     CHECK_LT (analysis::toDb (cancelled), -90.0);
 }
 
+TEST_CASE ("Oscillator: a pulse can have any width")
+{
+    constexpr size_t kSize = 1 << 16;
+    constexpr int kPeriods = 82;
+    struct Case { Wave wave; float width; double low; };
+    for (const auto& [wave, width, low] : { Case { Wave::Pulse, -1.0f, 0.01 }, Case { Wave::Pulse, -0.7f, 0.15 }, Case { Wave::Pulse, 0.5f, 0.75 }, Case { Wave::Pulse, 1.0f, 0.99 },
+                                            Case { Wave::HalfPulse, -0.5f, 0.125 }, Case { Wave::HalfPulse, 1.0f, 0.5 }, Case { Wave::QuarterPulse, -1.0f, 0.01 }, Case { Wave::QuarterPulse, 1.0f, 0.25 } })
+    {
+        Setup s = setupFor (wave, kRate * kPeriods / kSize);
+        s.block.width = width;
+        const auto c = partials (render (s, kSize).l, 0, kSize);
+        double worst = 0.0; // in terms of the two saws it is made of
+        for (int h = 1; h * s.block.freqHz < 0.75 * kMaxPartial; ++h)
+        {
+            const auto ideal = std::complex<double> (0.0, 1.0) * (1.0 - std::polar (1.0, -2.0 * analysis::kPi * h * low)); // for low first, then high
+            worst = std::max (worst, std::abs (c[(size_t) (h * kPeriods)] * (0.5 * analysis::kPi * h) - ideal));
+        }
+        double spur = -300.0;
+        for (const double freq : { 110.0, 1234.56, 3951.07 })
+        {
+            s.block.freqHz = (float) freq;
+            const auto p = purityOf (render (s, kSize).l, 0, kSize, s.block.freqHz, kRate, kMaxPartial);
+            spur = std::max ({ spur, p.spur + p.fundamental, p.beyond + p.fundamental });
+        }
+        INFO ("%-13s  width %+3.0f %%: harmonics within %.5f, strongest spur %.1f dB, DC %.1e", kWaveNames[(int) wave], 100.0 * width, worst, spur, 0.5 * std::abs (c[0]));
+        CHECK_LT (worst, 2.0e-3);
+        CHECK_LT (spur, -105.0);
+        CHECK_LT (0.5 * std::abs (c[0]), 1.0e-5);
+    }
+
+    // It stays in step with the ones in the tables, which play as long as nobody touches the width
+    for (const Wave wave : { Wave::Pulse, Wave::HalfPulse, Wave::QuarterPulse })
+        for (const double freq : { 2.0, 10.7, 55.0, 440.0, 3951.07, 12000.0 })
+        {
+            Setup s = setupFor (wave, freq, 5);
+            s.block.detune = 0.4f;
+            s.block.stereo = 0.8f;
+            s.block.phaseMod = 0.3f;
+            const Stereo stored = render (s, 20000);
+            s.block.width = 2.0e-7f;
+            const Stereo x = render (s, 20000);
+            CHECK (x.l != stored.l);
+            const double shift = 2.0e-7 * kRate / freq; // of the edges, in samples
+            CHECK_LT (std::max (analysis::peak (difference (x.l, stored.l)), analysis::peak (difference (x.r, stored.r))), 2.0e-5 + shift);
+        }
+}
+
+TEST_CASE ("Oscillator: the edges of a pulse move like saws with phase modulation")
+{
+    constexpr size_t kLength = 26400;
+    struct Motion { const char* name; std::function<float (int)> width; };
+    const Motion motions[] {
+        { "a slow LFO", [] (int i) { return 1.2f * (float) std::sin (2.0 * analysis::kPi * 4.0 * i / kRate); } },
+        { "a fast LFO", [] (int i) { return (float) std::sin (2.0 * analysis::kPi * 250.0 * i / kRate); } },
+        { "jumps", [] (int i) { return (float) (i / 800 * 7 % 11) / 5.0f - 1.0f; } },
+        { "out of the tables and back", [] (int i) { return i < 6400 || i >= 16000 ? 0.0f : 0.8f * (float) std::sin (analysis::kPi * (i - 6400) / 9600.0); } } };
+    for (const auto& motion : motions)
+    {
+        double worst = 0.0;
+        for (const auto& [wave, stored] : { std::pair (Wave::Pulse, 0.5f), std::pair (Wave::HalfPulse, 0.25f), std::pair (Wave::QuarterPulse, 0.125f) })
+            for (const double freq : { 5.0, 55.0, 440.0, 3520.0 })
+            {
+                Setup pulse = setupFor (wave, freq, 2), falling = setupFor (Wave::Saw, freq, 2), rising = falling;
+                pulse.block.detune = falling.block.detune = rising.block.detune = 0.5f;
+                falling.startPhase = rising.startPhase = 0.5f;
+                rising.block.gain = -1.0f;
+                pulse.automate = [&] (OscBlock& b, int i) { b.width = motion.width (i); };
+                rising.automate = [&, part = stored] (OscBlock& b, int i) { b.phaseMod = -std::clamp (part * (1.0f + motion.width (i)), 0.01f, 0.99f); };
+                const Signal x = render (pulse, kLength).l, a = render (falling, kLength).l, b = render (rising, kLength).l;
+                CHECK (analysis::rms (x) > 0.1);
+                for (size_t i = 0; i < kLength; ++i) worst = std::max (worst, std::fabs ((double) x[i] - a[i] - b[i]));
+            }
+        INFO ("%-27s largest difference %.1e", motion.name, worst);
+        CHECK_LT (worst, 1.0e-5);
+    }
+
+    // Back at 0 it is the one in the tables again
+    Setup s = setupFor (Wave::HalfPulse, 317.0, 3);
+    const Signal stored = render (s, 8192).l;
+    s.automate = [] (OscBlock& b, int i) { b.width = i > 1000 && i < 4000 ? 0.6f : 0.0f; };
+    const Signal x = render (s, 8192).l;
+    CHECK (std::equal (x.begin(), x.begin() + 992, stored.begin()) && ! std::equal (x.begin() + 1024, x.begin() + 4000, stored.begin() + 1024));
+    CHECK (std::equal (x.begin() + 4096, x.end(), stored.begin() + 4096));
+}
+
 TEST_CASE ("Oscillator: a fast sweep over six octaves is as clean as a sum of sines")
 {
     // 55 Hz to 3520 Hz and back within 300 ms, through 48 tables each way
@@ -641,18 +726,20 @@ TEST_CASE ("Oscillator: gliding through the hand-over at 11 Hz is inaudible")
 TEST_CASE ("Oscillator: the block size does not matter")
 {
     for (int w = 0; w < (int) Wave::Count; ++w)
-    {
-        Setup s = setupFor ((Wave) w, 317.0, 3);
-        s.block.detune = 0.4f;
-        s.block.stereo = 0.7f;
-        const Stereo whole = render (s, 3000);
-        for (int size : { 1, 3, 7, 16, 63, 64 })
+        for (const float width : { 0.0f, 0.3f })
         {
-            s.blockSize = size;
-            const Stereo x = render (s, 3000);
-            CHECK_LT (analysis::peak (difference (x.l, whole.l)) + analysis::peak (difference (x.r, whole.r)), 1.0e-4);
+            Setup s = setupFor ((Wave) w, 317.0, 3);
+            s.block.detune = 0.4f;
+            s.block.stereo = 0.7f;
+            s.block.width = width;
+            const Stereo whole = render (s, 3000);
+            for (int size : { 1, 3, 7, 16, 63, 64 })
+            {
+                s.blockSize = size;
+                const Stereo x = render (s, 3000);
+                CHECK_LT (analysis::peak (difference (x.l, whole.l)) + analysis::peak (difference (x.r, whole.r)), 1.0e-4);
+            }
         }
-    }
 }
 
 TEST_CASE ("Oscillator: adds to its outputs, and nothing at all while off")
@@ -713,6 +800,7 @@ TEST_CASE ("Oscillator: survives any parameter jump")
             b.pan = rng.nextBipolar();
             b.gain = rng.nextBipolar();
             b.phaseMod = 20.0f * rng.nextBipolar();
+            b.width = rng.nextBipolar();
             Signal l (64), r (64);
             const int n = 1 + (int) (rng.nextU32() % 64);
             osc.process (b, l.data(), r.data(), n, rates[note % 3], 22000.0);
@@ -722,13 +810,14 @@ TEST_CASE ("Oscillator: survives any parameter jump")
     }
     INFO ("loudest sample %.2f", loudest);
     CHECK (finite);
-    CHECK_LT (loudest, 2.0 * std::sqrt (8.0) * 2.0); // eight aligned quarter pulses panned hard to one side
+    CHECK_LT (loudest, 2.0 * std::sqrt (8.0) * 2.0); // eight aligned narrow pulses panned hard to one side
 }
 
 TEST_CASE ("Oscillator: speed")
 {
     UnisonOscillator::initialiseTables();
-    for (const auto& [wave, voices, freq] : { std::tuple (Wave::Saw, 8, 220.0), std::tuple (Wave::Saw, 1, 220.0), std::tuple (Wave::Saw, 8, 5.0), std::tuple (Wave::Noise, 1, 220.0) })
+    for (const auto& [wave, voices, freq, width] : { std::tuple (Wave::Saw, 8, 220.0, 0.0f), std::tuple (Wave::Saw, 1, 220.0, 0.0f), std::tuple (Wave::Saw, 8, 5.0, 0.0f), std::tuple (Wave::Noise, 1, 220.0, 0.0f),
+                                                    std::tuple (Wave::Pulse, 8, 220.0, 0.0f), std::tuple (Wave::Pulse, 8, 220.0, 0.5f) })
     {
         std::array<UnisonOscillator, 16> notes;
         Rng rng;
@@ -736,6 +825,7 @@ TEST_CASE ("Oscillator: speed")
         OscBlock b = setupFor (wave, freq, voices).block;
         b.detune = 0.3f;
         b.stereo = 0.6f;
+        b.width = width;
         float l[32] {}, r[32] {};
         double best = 1.0e9; // of many short stretches, which hides other work of the machine
         for (int i = 0; i < 200; ++i)
@@ -749,7 +839,7 @@ TEST_CASE ("Oscillator: speed")
                 }
             best = std::min (best, std::chrono::duration<double, std::nano> (std::chrono::steady_clock::now() - start).count() / (8.0 * 16.0 * 32.0));
         }
-        INFO ("%-5s %5.0f Hz, %d voice%s: %5.2f ns per sample, %.2f ns per voice", kWaveNames[(int) wave], freq, voices, voices == 1 ? "" : "s", best, best / voices);
+        INFO ("%-5s %5.0f Hz, width %.1f, %d voice%s: %5.2f ns per sample, %.2f ns per voice", kWaveNames[(int) wave], freq, width, voices, voices == 1 ? "" : "s", best, best / voices);
         CHECK (analysis::allFinite (Signal (l, l + 32)));
     }
 }

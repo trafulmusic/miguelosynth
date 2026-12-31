@@ -4,6 +4,7 @@
 #include "Wavetables.h"
 
 #include <atomic>
+#include <utility>
 
 namespace miguelo
 {
@@ -15,6 +16,7 @@ constexpr float kFadeSeconds = 0.006f;
 constexpr float kMaxSpeed = 0.4999f; // cycles per sample; beyond the highest partial, so already silent
 constexpr float kDetuneRange = 0.0298f; // of the outermost voices at full detune, times the number of voices
 constexpr double kNoiseLevel = 3.2;  // of a noise with the peak level of the other waves
+constexpr float kNarrowest = 0.01f;  // of all pulses, in periods
 
 /** Offsets of the evenly spaced voices relative to the outermost ones, by number of voices: first the
     centre voice of an odd number, then left, right, left, right... Both sides get sharp and flat voices. */
@@ -38,6 +40,14 @@ f32x4 detuneRatio (f32x4 x)
 {
     const f32x4 one = f32x4::set1 (1.0f), up = one + abs (x);
     return select (x < f32x4::zero(), one / up, up);
+}
+
+/** The part of its period that a pulse is low, as it is in the tables and with the width. 0 for other waves. */
+float storedLow (Wave wave) { return wave == Wave::Pulse ? 0.5f : wave == Wave::HalfPulse ? 0.25f : wave == Wave::QuarterPulse ? 0.125f : 0.0f; }
+float lowPart (Wave wave, float width)
+{
+    const float stored = storedLow (wave);
+    return stored > 0.0f ? std::clamp (stored * (1.0f + width), kNarrowest, 1.0f - kNarrowest) : 0.0f;
 }
 
 /** Cycles as a wrapping 32-bit phase. */
@@ -139,35 +149,42 @@ void addWithGain (const float* in, float from, float to, float* out, int n)
 } // namespace
 
 //==============================================================================
-/** The current block and the path of the voices through it. */
+/** Where the voices go within one block. */
+struct UnisonOscillator::Path
+{
+    int oldLevel = 0, level = 0;               // of the wavetables
+    std::array<PhaseRamp, kMaxUnison> phase;
+    std::array<float, kMaxUnison> from, to;    // speeds, phase modulation included
+};
+
+/** The current block. */
 struct UnisonOscillator::Motion
 {
     const WaveBank& bank;
     int samples;
     double internalRate, maxPartialHz;
-    int oldLevel = 0, level = 0;               // of the wavetables
-    std::array<PhaseRamp, kMaxUnison> phase;
-    std::array<float, kMaxUnison> from, to;    // speeds, phase modulation included
+    Path path;
 
     Motion (const WaveBank& b, int n, double rate, double limit) : bank (b), samples (n), internalRate (rate), maxPartialHz (limit) {}
 
-    void addStepCorrections (const WaveSteps&, size_t voice, float* bus) const;
+    int levelFor (float fastest) const { return bank.levelFor ((float) (maxPartialHz / internalRate) / fastest); }
+    void addStepCorrections (const WaveSteps&, const PhaseRamp&, float from, float to, float* bus) const;
 };
 
 /** Rounds off the jumps of an ideal waveform. The slower it moves, the narrower they are in terms of its
     phase. */
-void UnisonOscillator::Motion::addStepCorrections (const WaveSteps& steps, size_t v, float* bus) const
+void UnisonOscillator::Motion::addStepCorrections (const WaveSteps& steps, const PhaseRamp& ramp, float from, float to, float* bus) const
 {
     const float limit = (float) (maxPartialHz / internalRate); // cycles per sample of the highest partial
-    const float reach = std::max (std::fabs (from[v]), std::fabs (to[v])) * ((float) WaveBank::kStepReach / limit + (float) samples);
+    const float reach = std::max (std::fabs (from), std::fabs (to)) * ((float) WaveBank::kStepReach / limit + (float) samples);
     for (int s = 0; s < steps.count; ++s)
     {
         const auto& step = steps.step[(size_t) s];
-        auto distance = [&] (int i) { return (float) (int32_t) (phase[v].at ((uint32_t) i) - step.phase) * (1.0f / 4294967296.0f); };
+        auto distance = [&] (int i) { return (float) (int32_t) (ramp.at ((uint32_t) i) - step.phase) * (1.0f / 4294967296.0f); };
         if (std::fabs (distance (0)) > reach) continue;
         for (int i = 0; i < samples; ++i)
         {
-            const float now = std::max (std::fabs (lerp (from[v], to[v], (float) i / (float) samples)), 1.0e-12f);
+            const float now = std::max (std::fabs (lerp (from, to, (float) i / (float) samples)), 1.0e-12f);
             bus[i] += step.height * bank.stepCorrection (distance (i) * limit / now);
         }
     }
@@ -208,7 +225,7 @@ void UnisonOscillator::process (const OscBlock& b, float* outL, float* outR, int
             oldLayer = layer;
             fade = 0.0f;
         }
-        layer = { wave, voices, gainsFor (wave, voices, b) };
+        layer = { wave, voices, gainsFor (wave, voices, b), lowPart (wave, b.width) };
         firstBlock = false;
     }
 
@@ -241,6 +258,7 @@ void UnisonOscillator::renderFade (const OscBlock& b, const Motion& m, float* ou
 UnisonOscillator::Motion UnisonOscillator::moveVoices (const OscBlock& b, int n, double internalRate, double maxPartialHz)
 {
     Motion m (*sharedBank.load (std::memory_order_acquire), n, internalRate, maxPartialHz);
+    Path& path = m.path;
     if (! moving) phaseMod = b.phaseMod;
 
     const float perSample = 1.0f / (float) n;
@@ -259,8 +277,8 @@ UnisonOscillator::Motion UnisonOscillator::moveVoices (const OscBlock& b, int n,
         const f32x4 change = (to - from) * perSample, mod = f32x4::set1 (modSpeed);
         toPhase (from + change * (0.5f * (float) (n + 1))).store (mean + v);
         toPhase (change).store (growth + v);
-        (from + mod).store (&m.from[v]);
-        (to + mod).store (&m.to[v]);
+        (from + mod).store (&path.from[v]);
+        (to + mod).store (&path.to[v]);
         fast = max (fast, max (abs (from + mod), abs (to + mod)));
         to.store (&speed[v]);
     }
@@ -270,15 +288,15 @@ UnisonOscillator::Motion UnisonOscillator::moveVoices (const OscBlock& b, int n,
     for (size_t v = 0; v < kMaxUnison; ++v)
     {
         const int32_t halfway = (int32_t) growth[v] * (n - 1) / 2;
-        const PhaseRamp path { phase[v], mean[v] - (uint32_t) halfway, growth[v] };
-        m.phase[v] = { path.start + modStart, path.step + modStep, path.growth };
-        phase[v] = path.at ((uint32_t) n);
+        const PhaseRamp ramp { phase[v], mean[v] - (uint32_t) halfway, growth[v] };
+        path.phase[v] = { ramp.start + modStart, ramp.step + modStep, ramp.growth };
+        phase[v] = ramp.at ((uint32_t) n);
     }
     phaseMod = b.phaseMod;
 
-    m.level = m.bank.levelFor ((float) (maxPartialHz / internalRate) / std::max ({ fastest[0], fastest[1], fastest[2], fastest[3] }));
-    m.oldLevel = moving ? tableLevel : m.level;
-    tableLevel = m.level;
+    path.level = m.levelFor (std::max ({ fastest[0], fastest[1], fastest[2], fastest[3] }));
+    path.oldLevel = moving ? tableLevel : path.level;
+    tableLevel = path.level;
     moving = true;
     return m;
 }
@@ -293,41 +311,73 @@ UnisonOscillator::GroupGains UnisonOscillator::gainsFor (Wave wave, int voices, 
 
 void UnisonOscillator::renderLayer (Layer& l, const OscBlock& b, const Motion& m, float* outL, float* outR)
 {
-    constexpr GroupGains silence {};
     const GroupGains target = gainsFor (l.wave, l.voices, b);
-    if (l.voices == 0 || (l.gains == silence && target == silence)) return;
-
-    if (l.wave == Wave::Noise || m.bank.table (l.wave, m.oldLevel).nodes == m.bank.table (l.wave, m.level).nodes)
-        renderVoices (l, m.level, l.gains, target, m, outL, outR);
+    const float stored = storedLow (l.wave), from = std::exchange (l.low, lowPart (l.wave, b.width)), to = l.low;
+    if (from == stored && to == stored && (l.edgeLevel < 0 || l.edgeLevel == m.path.oldLevel))
+    {
+        l.edgeLevel = -1;
+        renderPath (l, l.wave, m.path, target, m, outL, outR);
+    }
     else
     {
-        renderVoices (l, m.oldLevel, l.gains, silence, m, outL, outR);
-        renderVoices (l, m.level, silence, target, m, outL, outR);
+        // A pulse of any other width is made of two saws. One has the falling edges, and the other one the rising
+        // edges, because it is played backwards, which turns it upside down. When the width moves, these are
+        // faster or slower and need tables of their own
+        Path falling = m.path, rising = m.path;
+        const float slope = (to - from) / (float) m.samples;
+        float fastest = 0.0f;
+        for (size_t v = 0; v < (size_t) l.voices; ++v)
+        {
+            PhaseRamp& p = falling.phase[v];
+            p.start += 0x80000000u;
+            rising.phase[v] = { toPhase (from) - p.start, toPhase (slope) - p.step, 0u - p.growth };
+            rising.from[v] = slope - falling.from[v];
+            rising.to[v] = slope - falling.to[v];
+            fastest = std::max ({ fastest, std::fabs (rising.from[v]), std::fabs (rising.to[v]) });
+        }
+        if (l.edgeLevel >= 0) rising.oldLevel = l.edgeLevel;
+        l.edgeLevel = rising.level = m.levelFor (fastest);
+        renderPath (l, Wave::Saw, falling, target, m, outL, outR);
+        renderPath (l, Wave::Saw, rising, target, m, outL, outR);
     }
     l.gains = target;
 }
 
-void UnisonOscillator::renderVoices (const Layer& l, int level, const GroupGains& from, const GroupGains& to,
+void UnisonOscillator::renderPath (const Layer& l, Wave wave, const Path& path, const GroupGains& target, const Motion& m, float* outL, float* outR)
+{
+    constexpr GroupGains silence {};
+    if (l.voices == 0 || (l.gains == silence && target == silence)) return;
+
+    if (wave == Wave::Noise || m.bank.table (wave, path.oldLevel).nodes == m.bank.table (wave, path.level).nodes)
+        renderVoices (l.voices, wave, path, path.level, l.gains, target, m, outL, outR);
+    else
+    {
+        renderVoices (l.voices, wave, path, path.oldLevel, l.gains, silence, m, outL, outR);
+        renderVoices (l.voices, wave, path, path.level, silence, target, m, outL, outR);
+    }
+}
+
+void UnisonOscillator::renderVoices (int voices, Wave wave, const Path& path, int level, const GroupGains& from, const GroupGains& to,
                                      const Motion& m, float* outL, float* outR)
 {
     const int n = m.samples;
-    const bool odd = l.voices % 2 == 1;
-    const size_t firstGroup = odd ? centre : left, endGroup = l.voices == 1 ? left : numGroups;
+    const bool odd = voices % 2 == 1;
+    const size_t firstGroup = odd ? centre : left, endGroup = voices == 1 ? left : numGroups;
     alignas (16) float bus[numGroups][kMaxInternalBlock];
 
-    if (l.wave == Wave::Noise)
+    if (wave == Wave::Noise)
         noise.render (bus[firstGroup], bus[firstGroup + 1], n, m.internalRate, m.maxPartialHz);
     else
     {
-        const Wavetable& table = m.bank.table (l.wave, level);
+        const Wavetable& table = m.bank.table (wave, level);
         if (table.nodes == nullptr) return;
         for (size_t g = firstGroup; g < endGroup; ++g) std::fill_n (bus[g], kMaxInternalBlock, 0.0f);
-        for (size_t v = 0; v < (size_t) l.voices; ++v)
+        for (size_t v = 0; v < (size_t) voices; ++v)
         {
             const size_t order = odd ? v : v + 1; // centre, left, right, left...
             float* const group = bus[order == 0 ? centre : order % 2 == 1 ? left : right];
-            addTable (table, m.phase[v], group, n);
-            if (level == 0) m.addStepCorrections (m.bank.steps (l.wave), v, group);
+            addTable (table, path.phase[v], group, n);
+            if (level == 0) m.addStepCorrections (m.bank.steps (wave), path.phase[v], path.from[v], path.to[v], group);
         }
     }
     for (size_t g = firstGroup; g < endGroup; ++g)

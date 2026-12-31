@@ -40,6 +40,7 @@ void PatchSettings::decode (const float* p)
         d.detune = 0.01f * at (OscDetune);
         d.stereo = 0.01f * at (OscStereo);
         d.pan = 0.01f * at (OscPan);
+        d.width = 0.01f * p[oscWidthParam (o)];
         d.polarity = at (OscInvert) >= 0.5f ? -1.0f : 1.0f;
         d.retrig = at (OscRetrig) >= 0.5f;
     }
@@ -352,6 +353,7 @@ void Voice::render (const PatchSettings& s, const GlobalModulation& g, float* bu
             b.gain = polarity[(size_t) o] * std::clamp (os.volume + mods.part (ModDest::VolumeA, part), 0.0f, kMostGain);
             if (! renderOsc[part]) b.gain = 0.0f; // costs next to nothing, and it stays in step with the others
             b.phaseMod = mods.part (ModDest::PhaseA, part);
+            b.width = std::clamp (os.width + mods.part (ModDest::WidthA, part), -1.0f, 1.0f);
             osc[(size_t) o].process (b, oscL[part], oscR[part], ni, internalRate, maxPartial);
         }
 
