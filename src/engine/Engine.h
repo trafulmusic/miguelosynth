@@ -37,6 +37,11 @@ public:
         moving from block to block takes the whole time until the next call, also without a note: there may be a tail,
         and automation is a line, not a staircase. */
     void setParams (const float* values, int samplesToNext = 0);
+    /** The same values between two calls of process(), when only this one is new. It goes there in a straight line of knob positions, in
+        so many samples. A line that is steeper than the whole knob in the time of a glide is a jump: it glides, and not towards its end but
+        towards wherever the lines after it are meanwhile. Lists and switches change at once. */
+    void moveParam (const float* values, int index, int samples);
+    static constexpr float kGlideSeconds = 0.012f; // of a value that jumps while a note sounds
     void setTransport (const Transport&);
     /** Ultra quality whatever the patch says, from the next setParams() on: a host that writes a file has all the time in the world. */
     void forceUltra (bool shouldBe) { alwaysUltra = shouldBe; }
@@ -65,6 +70,8 @@ private:
 
     //==== Parameters
     void applyQuality (int quality);
+    bool startLine (int index, float value, int samples);
+    void startGliding (int index);
     void smoothParams (int n);
     void decodeParams();
 
@@ -92,7 +99,9 @@ private:
     std::array<float, (size_t) kNumParams> p {}, target {};   // p glides towards target
     std::array<int, (size_t) kNumParams> gliding {};          // indices of the values on the move
     int numGliding = 0;
-    std::array<float, (size_t) kNumParams> glideLeft {};      // samples until they arrive
+    std::array<float, (size_t) kNumParams> glideLeft {};      // samples until they arrive, or are on their line
+    std::array<float, (size_t) kNumParams> line {};           // moveParam(): the knob position that p follows
+    std::array<int, (size_t) kNumParams> lineLeft {};         // samples until the line is at its target, 0 = there is none
     std::array<bool, (size_t) kNumParams> moved {};           // at the start of the last block
     bool snapParams = true;
     PatchSettings patch;

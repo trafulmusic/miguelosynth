@@ -41,6 +41,13 @@ struct Rig
         return start;
     }
 
+    /** In the middle of a block, what the host's automation does: this knob goes to a position in so many samples. */
+    void move (int param, float position, int samples)
+    {
+        v[(size_t) param] = normalisedToValue (paramInfo (param), position);
+        e->moveParam (v.data(), param, samples);
+    }
+
     double level (size_t start) const { return toDb (rms (l, start)); }
 
     /** Pitch as a MIDI note, from the strongest line near the expected one. */
@@ -89,21 +96,6 @@ double roughest (const std::vector<float>& x, size_t from)
     double worst = 0.0;
     for (size_t i = from + 2; i < x.size(); ++i) worst = std::max (worst, std::abs ((double) x[i] - 2.0 * x[i - 1] + x[i - 2]));
     return worst;
-}
-
-/** The loudest line beside a tone, from this distance up to 900 Hz, relative to it: what moves in steps leaves some there. */
-double besideTone (const std::vector<float>& x, size_t start, double rate, double hz, double distance)
-{
-    constexpr size_t size = 16384;
-    const auto db = spectrumDb (x, start, size);
-    double tone = -300.0, beside = -300.0;
-    for (size_t k = 0; k < db.size(); ++k)
-    {
-        const double away = std::abs ((double) k * rate / (double) size - hz);
-        if (away < 20.0) tone = std::max (tone, db[k]);
-        else if (away > distance && away < 900.0) beside = std::max (beside, db[k]);
-    }
-    return beside - tone;
 }
 } // namespace
 
@@ -870,6 +862,163 @@ TEST_CASE ("engine: automation is a line at every block size, not a staircase")
             INFO ("%s, blocks of %d: %.1f dB beside the tone", info.name.c_str(), block, noise);
             CHECK_LT (noise, -80.0);
         }
+}
+
+TEST_CASE ("engine: a move within a block is a straight line of knob positions, also right after a jump")
+{
+    const int volume = oscParam (0, OscVolume), cutoff = filterParam (0, FltCutoff);
+    struct Move { int start; float position; int samples; };
+    auto play = [&] (int param, float start, const std::vector<Move>& moves)
+    {
+        Rig s;
+        s[filterParam (0, FltType)] = (float) (param == cutoff ? FilterType::LowPass : FilterType::Bypass);
+        s[param] = normalisedToValue (paramInfo (param), start);
+        s.on (57);
+        s.play (0.1);
+        const auto from = s.l.size();
+        for (const auto& m : moves)
+        {
+            s.play ((double) (m.start + (int) (from - s.l.size())) / s.rate);
+            s.move (param, m.position, m.samples);
+        }
+        s.play (0.2);
+        return std::vector<float> (s.l.begin() + (long) from, s.l.end());
+    };
+    const auto full = play (volume, 1.0f, {});
+    for (const auto& [start, samples] : { std::pair { 0.2f, 4800 }, { 0.7f, 1200 } }) // the second one glides to where the line is
+    {
+        const auto x = play (volume, start, { { 0, 0.2f, 0 }, { 0, 0.8f, samples }, { 6400, 0.3f, 0 } });
+        for (int t = 64; t < 8000; t += 160)
+        {
+            const double line = t < 6400 ? std::min (0.8, 0.2 + 0.6 * t / samples) : 0.3, away = t < 6400 ? start - 0.2 : 0.5;
+            const double glide = away * std::max (0.0, 1.0 - (t % 6400) / 576.0); // 12 ms
+            CHECK_NEAR (gainAt (x, full, (size_t) t), line + glide, glide > 0.0 ? 0.03 : 0.01);
+        }
+    }
+    const auto x = play (volume, 0.2f, { { 0, 0.8f, 4800 }, { 2400, 0.2f, 1600 } }); // the first one is half way
+    for (int t = 2432; t < 6400; t += 160) CHECK_NEAR (gainAt (x, full, (size_t) t), std::max (0.2, 0.5 - 0.3 * (t - 2400) / 1600.0), 0.01);
+
+    const auto line = play (cutoff, 0.7f, { { 0, 0.2f, 0 }, { 0, 0.8f, 4800 } });
+    for (const int t : { 2400, 3600, 6000 })
+    {
+        const float position = std::min (0.8f, 0.2f + 0.6f * (float) t / 4800.0f);
+        const auto still = play (cutoff, position, {});
+        CHECK_LT (largestDifference (line, still, (size_t) (t - 32), 64), 0.03 * peak (still));
+    }
+}
+
+TEST_CASE ("engine: a line goes on while other values move, also when only the echoes are left")
+{
+    for (const bool isHeld : { true, false })
+    {
+        auto play = [isHeld] (int block, bool hasLine, float later) // of the main volume
+        {
+            Rig s;
+            s[delayParam (DlyOn)] = 1.0f;
+            s.on (57);
+            s.play (0.2);
+            if (! isHeld) s.off (57);
+            s.play (0.2);
+            if (hasLine) s.move (mixerParam (MixMain), 0.1f, 19200);
+            s.play (0.2, block);
+            if (later > 0.0f) s[mixerParam (MixMain)] = later;
+            s.play (0.3, block);
+            return s.l;
+        };
+        const auto line = play (9600, true, 0.0f);
+        CHECK_GT (peak (line, 19200), 1.0e-3);
+        CHECK (play (640, true, 0.0f) == line); // every block comes with all the values
+
+        // A new value of its own ends it: a controller has the last word
+        const auto x = play (640, true, 90.0f), without = play (640, false, 90.0f);
+        CHECK_GT (largestDifference (x, without, 19200, 9600), 0.1 * peak (without, 19200, 9600));
+        CHECK_LT (largestDifference (x, without, 35200, 9600), 1.0e-3 * peak (without, 35200, 9600)); // the line would still be on its way
+    }
+}
+
+TEST_CASE ("engine: a note that starts while a line is under way gets what that says at the moment")
+{
+    auto play = [] (float start, float end)
+    {
+        Rig s;
+        const int phase = oscParam (0, OscPhase);
+        s[oscParam (0, OscRetrig)] = 1.0f;
+        s[phase] = normalisedToValue (paramInfo (phase), start);
+        s.play (0.1);
+        s.move (phase, end, 9600);
+        const auto from = s.play (0.1) + 4800;
+        s.on (57);
+        s.play (0.1);
+        return std::vector<float> (s.l.begin() + (long) from, s.l.end());
+    };
+    const auto x = play (0.2f, 0.8f), still = play (0.5f, 0.5f);
+    CHECK_LT (largestDifference (x, still, 0, 4800), 0.01 * peak (still));
+}
+
+TEST_CASE ("engine: a reset ends a line")
+{
+    auto play = [] (float start)
+    {
+        Rig s;
+        const int volume = oscParam (0, OscVolume);
+        s[volume] = normalisedToValue (paramInfo (volume), start);
+        s.on (57);
+        s.play (0.1);
+        s.move (volume, 0.8f, 4800);
+        s.play (0.01);
+        s.e->reset();
+        s.on (57);
+        const auto from = s.play (0.1);
+        s.move (volume, 0.2f, 4800);
+        s.play (0.1);
+        return std::vector<float> (s.l.begin() + (long) from, s.l.end());
+    };
+    CHECK_LT (largestDifference (play (0.2f), play (0.8f), 0, 9600), 1.0e-6);
+}
+
+TEST_CASE ("engine: while the amp envelopes are linked, a move of the one of part A is a move of both")
+{
+    auto play = [] (bool isLinked, int part, int samples)
+    {
+        Rig s;
+        s[oscParam (0, OscVoices)] = 0.0f;
+        s[oscParam (2, OscVoices)] = 1.0f; // only part B sounds
+        s[oscParam (2, OscRetrig)] = 1.0f;
+        for (int p : { 0, 1 }) s[ampEnvParam (p, AmpSustain)] = 100.0f;
+        s[kAmpLinkParam] = isLinked ? 1.0f : 0.0f;
+        s.on (57);
+        s.play (0.1);
+        s.move (ampEnvParam (part, AmpSustain), 0.0f, samples);
+        s.play (0.2);
+        return s.l;
+    };
+    for (const int samples : { 0, 4800 }) // a jump and a line
+    {
+        const auto moved = play (false, 1, samples), still = play (false, 0, samples);
+        CHECK (moved != still);
+        CHECK (play (true, 0, samples) == moved);
+        CHECK (play (true, 1, samples) == still); // its own setting does not count
+    }
+}
+
+TEST_CASE ("engine: lists and switches change at once, also when they are to move in a line")
+{
+    for (const auto& [param, position] : { std::pair { oscParam (0, OscWave), 1.0f }, { oscParam (0, OscNote), 0.0f }, { globalParam (GloSolo), 1.0f }, { kAmpLinkParam, 1.0f }, { delayParam (DlyOn), 1.0f } })
+    {
+        Rig a, b;
+        for (auto* s : { &a, &b })
+        {
+            s->on (57);
+            s->play (0.1);
+            s->move (param, position, s == &a ? 0 : 4800);
+            s->play (0.1);
+        }
+        CHECK (a.l == b.l);
+        Rig c;
+        c.on (57);
+        c.play (0.2);
+        if (param != kAmpLinkParam) CHECK (a.l != c.l);
+    }
 }
 
 TEST_CASE ("engine: controllers with 128 steps are rounded off")

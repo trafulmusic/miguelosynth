@@ -6,10 +6,6 @@
 
 namespace miguelo
 {
-namespace
-{
-constexpr float kGlideSeconds = 0.012f; // of a value that jumps while a note sounds
-} // namespace
 
 //==============================================================================
 void Engine::prepare (double newSampleRate, int)
@@ -102,26 +98,59 @@ void Engine::setParams (const float* values, int samplesToNext)
     {
         const auto k = (size_t) i;
         const float value = values[sourceOf (i, values)];
-        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn);
+        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn || lineLeft[k] > 0);
         if (samplesToNext > 0) moved[k] = moves;
         if (! moves && ! (snap && p[k] != target[k])) continue;
         const auto& info = paramInfo (i);
         if (const float goal = sanitiseValue (info, value); std::exchange (target[k], goal) != goal)
+        {
             glideLeft[k] = std::max (kGlideSeconds * (float) sampleRate, goesOn ? (float) samplesToNext : 0.0f);
+            lineLeft[k] = 0;
+        }
 
         if (snap || info.type != ParamType::Float)
         {
             changed = changed || p[k] != target[k];
             p[k] = target[k];
         }
-        else if (p[k] != target[k] && std::find (gliding.begin(), gliding.begin() + numGliding, i) == gliding.begin() + numGliding)
-            gliding[(size_t) numGliding++] = i;
+        else if (p[k] != target[k])
+            startGliding (i);
     }
-    if (isFirst) numGliding = 0;
+    if (isFirst) { numGliding = 0; lineLeft.fill (0); }
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump
     if (changed || patch.revision == 0) decodeParams();
     const int quality = alwaysUltra ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
     if (activeQuality != quality) applyQuality (quality);
+}
+
+void Engine::moveParam (const float* values, int index, int samples)
+{
+    bool isLine = paramInfo (index).type == ParamType::Float;
+    for (const int i : { index, index + kAmpStride }) // while the amp envelopes are linked, that of part B as well
+        if (isLine && i < kNumParams && sourceOf (i, values) == index) isLine = startLine (i, values[index], samples);
+    if (! isLine) setParams (values);
+}
+
+/** False if that is a jump. */
+bool Engine::startLine (int index, float value, int samples)
+{
+    const auto k = (size_t) index;
+    const auto& info = paramInfo (index);
+    const float goal = sanitiseValue (info, value);
+    const float from = lineLeft[k] > 0 ? line[k] : valueToNormalised (info, target[k]);
+    if (std::fabs (valueToNormalised (info, goal) - from) * kGlideSeconds * (float) sampleRate > (float) samples) return false;
+
+    line[k] = from;
+    lineLeft[k] = samples;
+    target[k] = goal;
+    startGliding (index);
+    return true;
+}
+
+void Engine::startGliding (int index)
+{
+    const auto end = gliding.begin() + numGliding;
+    if (std::find (gliding.begin(), end, index) == end) gliding[(size_t) numGliding++] = index;
 }
 
 /** Moves the values that are on their way by n samples, in knob space so every curve feels even. */
@@ -134,12 +163,19 @@ void Engine::smoothParams (int n)
         const int i = gliding[(size_t) g];
         const auto k = (size_t) i;
         const auto& info = paramInfo (i);
-        const float part = (float) n / std::exchange (glideLeft[k], glideLeft[k] - (float) n);
-        if (part >= 1.0f || p[k] == target[k])
+        const float goal = valueToNormalised (info, target[k]);
+        const float from = lineLeft[k] > 0 ? line[k] : goal, to = lineLeft[k] > n ? lerp (from, goal, (float) n / (float) lineLeft[k]) : goal;
+        line[k] = to;
+        lineLeft[k] = std::max (0, lineLeft[k] - n);
+
+        // What a glide still has to go is the distance from the line, also while that moves on
+        const float part = glideLeft[k] > (float) n ? (float) n / glideLeft[k] : 1.0f;
+        glideLeft[k] -= (float) n;
+        if (lineLeft[k] == 0 && (part >= 1.0f || p[k] == target[k]))
             p[k] = target[k];
         else
         {
-            p[k] = normalisedToValue (info, lerp (valueToNormalised (info, p[k]), valueToNormalised (info, target[k]), part));
+            p[k] = normalisedToValue (info, part < 1.0f ? lerp (valueToNormalised (info, p[k]), from, part) + (to - from) : to);
             gliding[(size_t) kept++] = i;
         }
     }
