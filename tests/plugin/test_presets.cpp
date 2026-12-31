@@ -1391,7 +1391,11 @@ TEST_CASE ("presets: no star gets lost when favourites.json is damaged or out of
     if (blocked.getChildFile ("favourites.json").createSymbolicLink (file, true)) // Windows may not let us
     {
         CHECK (m.setFavourite (3, true).failed());
+       #if JUCE_WINDOWS
+        CHECK (stars (m) == three); // there, such a link is a file out of reach
+       #else
         CHECK (stars (m) == "none");
+       #endif
         CHECK (file.deleteFile());
     }
     blocked.deleteFile();
