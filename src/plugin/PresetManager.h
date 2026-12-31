@@ -39,6 +39,7 @@ public:
     void loadNext();
     void loadPrevious();
     void rescanUserFolder();
+    void rescanFavourites();
 
     //==== Programs, as MIDI and hosts call them: the presets in the bank of the current one. Banks with more than
     //==== 128 presets have several pages, and the current preset is always on the current page.
@@ -77,6 +78,7 @@ public:
     juce::Result paste (PresetInfo sound, int index, bool replace);
     juce::Result renamePreset (int index, const juce::String& name);
     juce::Result deletePreset (int index);
+    juce::Result setFavourite (int index, bool isFavourite); // for all instances
     juce::Result deleteBank (const juce::String& name);
     /** Any file the library can import. A single preset is also loaded. */
     juce::Result importFile (const juce::File&, PresetLibrary::Imported&, bool moreToCome = false);

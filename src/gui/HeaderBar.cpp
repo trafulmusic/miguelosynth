@@ -113,8 +113,8 @@ HeaderBar::HeaderBar (GuiContext& c, HeaderActions a)
         context.processor.getUndoManager().beginNewTransaction();
         context.processor.setValue (globalParam (GloSolo), isSoloed ? 0.0f : (float) (selectedPart + 1));
     };
-    previous.onClick = [&presets] { presets.loadPrevious(); };
-    next.onClick = [&presets] { presets.loadNext(); };
+    previous.onClick = [this] { actions.stepPreset (-1); };
+    next.onClick = [this] { actions.stepPreset (1); };
     display.onClick = [this] { actions.toggleBrowser(); };
     padlock.onClick = [this] { makeLocksMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (padlock).withParentComponent (context.menuParent)); };
     save.onClick = [this] { actions.savePreset(); };

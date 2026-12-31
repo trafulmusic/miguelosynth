@@ -121,7 +121,8 @@ MigueloEditor::MigueloEditor (MigueloProcessor& p)
                          [this] { setBrowserOpen (! browser.isVisible()); },
                          [this] { setBrowserOpen (true); browser.askToSave(); },
                          [this] { showMenu(); },
-                         [safe = juce::Component::SafePointer<MigueloEditor> (this)] { if (safe) safe->restoreMidiMap(); } }), // from a menu, so perhaps after the window
+                         [safe = juce::Component::SafePointer<MigueloEditor> (this)] { if (safe) safe->restoreMidiMap(); }, // from a menu, so perhaps after the window
+                         [this] (int direction) { stepPreset (direction); } }),
       oscillators { OscPanel { context, 0 }, OscPanel { context, 1 }, OscPanel { context, 2 }, OscPanel { context, 3 } },
       filters { FilterPanel { context, 0 }, FilterPanel { context, 1 } },
       ampEnvs { AmpEnvPanel { context, 0 }, AmpEnvPanel { context, 1 } },
@@ -274,6 +275,14 @@ void MigueloEditor::setBrowserOpen (bool open)
     const auto area = open ? kBigStage : kStage;
     stage.setBounds (area);
     readOut.setBounds (area.reduced (10, 9).removeFromBottom (32));
+}
+
+/** The browser goes through what its list shows, as with the arrow keys. */
+void MigueloEditor::stepPreset (int direction)
+{
+    if (browser.isVisible()) browser.step (direction);
+    else if (direction > 0)  synth.getPresets().loadNext();
+    else                     synth.getPresets().loadPrevious();
 }
 
 /** The panels of the selected part, or the browser in place of all the sound sources. */

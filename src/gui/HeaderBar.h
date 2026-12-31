@@ -15,6 +15,7 @@ struct HeaderActions
     std::function<void()> savePreset;
     std::function<void()> showMenu;
     std::function<void()> restoreMidiMap;
+    std::function<void (int direction)> stepPreset; // 1 = next, -1 = previous
 };
 
 class HeaderBar : public juce::Component,

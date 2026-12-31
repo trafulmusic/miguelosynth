@@ -70,8 +70,9 @@ On Linux, a click on the plug-in takes the keyboard away from the music program:
 ## Top bar
 
 - **A / B** — the part that you edit. **Solo** lets only that part sound.
-- **`<` `>`** and the name — previous preset, next preset, and the browser. An asterisk means that there are unsaved changes; a
-  padlock, that there are [locked controls](#locking-controls).
+- **`<` `>`** and the name — previous preset, next preset, and the browser. While it is open, the arrows go through what its
+  list shows. An asterisk means that there are unsaved changes; a padlock, that there are
+  [locked controls](#locking-controls).
 - **Save** — saves the sound as a preset of your own.
 - **A/B** — compares two versions of the sound: each one remembers its changes.
 - **Undo / Redo** — undoes and redoes any change, even loading a preset.
@@ -240,6 +241,9 @@ its light and, when it is off, uses no CPU.
 A click on the name of the preset opens the browser. At the top you choose the bank and search (by name, category, author or
 comment); the categories are on the left. The arrow keys change the preset while you listen.
 
+- **Favourites** — this bank gathers the presets that have a star. A click on the star at the left of a preset, factory ones
+  included, switches it on and off; `F3` does the same for the one that sounds. In this bank, the delete keys only take the
+  star away.
 - **Save as…** — name, category, author, comment and bank. Typing the name of a bank that does not exist creates it. **Revert** —
   goes back to what was saved.
 - **Right click** on a preset — rename it (also with `F2`), copy it, paste another one before it or in its place, or delete it.
@@ -272,6 +276,9 @@ file is a bank.
 | Windows | `Documents\Miguelo Synth\Presets` |
 | macOS | `~/Library/Application Support/Miguelo Synth/Presets` |
 | Linux | `~/.local/share/Miguelo Synth/Presets` |
+
+The stars are in the file `favourites.json`, next to this folder: if you take only *Presets* to another computer, they stay
+behind. A preset keeps its star when you move or rename its file, as long as no other one of yours has the same name.
 
 ## MIDI
 

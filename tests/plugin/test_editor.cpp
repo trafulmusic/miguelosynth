@@ -1,6 +1,7 @@
 // Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
 // The window: nothing missing, nothing blank, the mouse does what the manual says, no crash when it comes and goes.
 #include "gui/PluginEditor.h"
+#include "support/CleanFolder.h"
 #include "support/MiniTest.h"
 
 #include <set>
@@ -915,6 +916,547 @@ TEST_CASE ("editor: a new filter shows the first match, or the current preset")
     type ("nothing is called like this");
     CHECK (list->getListBoxModel()->getNumRows() == 0);
 }
+
+//==============================================================================
+namespace
+{
+/** The preset browser of a window, open, with what a user finds in it. */
+struct Browser
+{
+    explicit Browser (const Window& window) : editor (*window), presets (window.synth.getPresets())
+    {
+        forEach<PresetBrowser> (editor, [this] (PresetBrowser& b) { browser = &b; });
+        browser->setVisible (true);
+        forEach<juce::ListBox> (*browser, [this] (juce::ListBox& l) { list = &l; });
+        forEach<juce::ComboBox> (*browser, [this] (juce::ComboBox& c) { if (c.getParentComponent() == browser) banks = &c; });
+        forEach<juce::TextEditor> (*browser, [this] (juce::TextEditor& t) { if (t.getParentComponent() == browser) (t.isVisible() ? search : renamer) = &t; });
+    }
+
+    /** The messages about what has changed arrive. */
+    void update() const
+    {
+        juce::SharedResourcePointer<PresetLibrary>()->dispatchPendingMessages();
+        presets.dispatchPendingMessages();
+    }
+
+    void show (const juce::String& bank) const
+    {
+        for (int i = 0; i < banks->getNumItems(); ++i)
+            if (banks->getItemText (i) == bank) banks->setSelectedItemIndex (i, juce::sendNotificationSync);
+        CHECK (banks->getText() == bank);
+    }
+
+    void type (const juce::String& text) const
+    {
+        search->setText (text, false);
+        search->onTextChange();
+    }
+
+    bool press (int key) const
+    {
+        const bool isTaken = list->keyPressed (juce::KeyPress (key)) || browser->keyPressed (juce::KeyPress (key));
+        update();
+        return isTaken;
+    }
+
+    juce::Button& button (const juce::String& text) const // anywhere in the window
+    {
+        juce::Button* found = nullptr;
+        forEach<juce::Button> (editor, [&] (juce::Button& b) { if (b.getButtonText() == text && b.getParentComponent()->isVisible()) found = &b; });
+        return *found;
+    }
+
+    /** The star in a row that is on the screen. */
+    juce::Button& star (int row) const
+    {
+        juce::Button* found = nullptr;
+        forEach<juce::Button> (*list->getComponentForRowNumber (row), [&] (juce::Button& b) { found = &b; });
+        return *found;
+    }
+
+    void click (juce::Component& c) const
+    {
+        c.mouseDown (mouse (c));
+        c.mouseUp (mouse (c));
+        update();
+    }
+
+    int getNumRows() const { return list->getListBoxModel()->getNumRows(); }
+    int getTopRow() const  { return list->getViewport()->getViewPositionY() / list->getRowHeight(); }
+    juce::String getRow (int row) const { return list->getListBoxModel()->getNameForRow (row); }
+
+    MigueloEditor& editor;
+    PresetManager& presets;
+    PresetBrowser* browser = nullptr;
+    juce::ListBox* list = nullptr;
+    juce::ComboBox* banks = nullptr;
+    juce::TextEditor* search = nullptr;
+    juce::TextEditor* renamer = nullptr;
+};
+
+bool showsMessage (MigueloEditor& editor)
+{
+    bool shows = false;
+    forEach<ReadOut> (editor, [&] (ReadOut& r) { shows = r.showsMessage(); });
+    return shows;
+}
+} // namespace
+
+TEST_CASE ("editor: every preset in the list has a star, also for screen readers")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    synth.getPresets().load (3);
+    const Window window (synth);
+    const Browser browser (window);
+    auto& presets = browser.presets;
+    const auto name = presets.getPreset (5).name;
+    CHECK (browser.star (5).getTitle() == "Favourite: " + name && browser.star (5).isToggleable() && ! browser.star (5).getWantsKeyboardFocus());
+    CHECK (! browser.star (5).getToggleState() && browser.getRow (5) == name);
+
+    browser.click (browser.star (5));
+    CHECK (presets.getPreset (5).isFavourite && browser.star (5).getToggleState() && browser.getRow (5) == name + ", favourite");
+    CHECK (presets.getCurrentIndex() == 3 && browser.list->getSelectedRow() == 3);
+    browser.star (5).setToggleState (false, juce::sendNotificationSync); // what a screen reader does
+    browser.update();
+    CHECK (! presets.getPreset (5).isFavourite && browser.getRow (5) == name);
+
+    // It is the first thing in the row, and the field for a new name leaves it free
+    CHECK (presets.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    browser.update();
+    CHECK (browser.press (juce::KeyPress::F2Key) && browser.renamer->isVisible());
+    auto& star = browser.star (browser.list->getSelectedRow());
+    const auto area = browser.browser->getLocalArea (&star, star.getLocalBounds());
+    CHECK (area.getX() == browser.list->getX() && area.getHeight() == browser.list->getRowHeight() && area.getRight() <= browser.renamer->getX());
+
+    // A bank that has only a few rows, or none, does not show stars below them
+    browser.type ("nothing is called like this");
+    int left = 0;
+    forEach<juce::Button> (*browser.list, [&] (juce::Button&) { ++left; });
+    CHECK (left == 0);
+}
+
+TEST_CASE ("editor: among the favourites, a sound that loses its star stays until the list is another one")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    for (const int i : { 3, 10, 20, 30, 40 }) CHECK (presets.setFavourite (i, true).wasOk());
+    presets.load (3);
+    const Window window (synth);
+    const Browser browser (window);
+    browser.show ("Favourites");
+    CHECK (browser.getNumRows() == 5 && browser.list->getSelectedRow() == 0);
+    CHECK (browser.press (juce::KeyPress::downKey));
+    CHECK (presets.getCurrentIndex() == 10);
+
+    browser.click (browser.star (1));
+    CHECK (! presets.getPreset (10).isFavourite);
+    CHECK (browser.getNumRows() == 5 && browser.list->getSelectedRow() == 1 && ! browser.star (1).getToggleState());
+    browser.click (browser.star (1)); // it was a mistake
+    CHECK (presets.getPreset (10).isFavourite && browser.star (1).getToggleState());
+
+    // Delete, Backspace and F3 do the same with the current one, and nothing gets deleted
+    for (const int key : { juce::KeyPress::deleteKey, juce::KeyPress::backspaceKey, juce::KeyPress::F3Key })
+    {
+        CHECK (browser.press (key));
+        CHECK (! presets.getPreset (10).isFavourite && browser.getNumRows() == 5);
+        CHECK (juce::Component::getCurrentlyModalComponent() == nullptr);
+        CHECK (browser.press (juce::KeyPress::F3Key));
+        CHECK (presets.getPreset (10).isFavourite);
+    }
+    CHECK (browser.press (juce::KeyPress::deleteKey) && browser.press (juce::KeyPress::deleteKey)); // two do no more than one
+    CHECK (browser.press (juce::KeyPress::downKey));
+    CHECK (presets.getCurrentIndex() == 20); // the next one, not the first
+
+    // The current preset need not be in the list, and does not get there by leaving it
+    presets.load (50);
+    CHECK (browser.press (juce::KeyPress::deleteKey));
+    CHECK (presets.setFavourite (60, true).wasOk());
+    browser.update();
+    CHECK (browser.getNumRows() == 6 && browser.list->getSelectedRow() == -1);
+    CHECK (presets.setFavourite (60, false).wasOk()); // in another window
+    browser.update();
+    CHECK (browser.getNumRows() == 5);
+
+    // Another filter, and another opening, begin anew
+    browser.type ("a");
+    browser.type ({});
+    CHECK (browser.getNumRows() == 4);
+    browser.click (browser.star (0));
+    CHECK (browser.getNumRows() == 4);
+    browser.browser->setVisible (false);
+    browser.browser->setVisible (true);
+    CHECK (browser.getNumRows() == 3 && browser.banks->getText() == "Favourites");
+
+    // What another process has done is there when it opens, too
+    browser.browser->setVisible (false);
+    PresetLibrary::getUserFolder().getSiblingFile ("favourites.json").deleteFile();
+    browser.browser->setVisible (true);
+    CHECK (browser.getNumRows() == 0);
+}
+
+TEST_CASE ("editor: a star far away from the current preset does not move the list")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    presets.load (3);
+    const Window window (synth);
+    const Browser browser (window);
+    browser.list->scrollToEnsureRowIsOnscreen (95);
+    const int top = browser.getTopRow();
+    CHECK (top > 80);
+    browser.click (browser.star (95));
+    CHECK (presets.getPreset (95).isFavourite && browser.getTopRow() == top);
+    CHECK (presets.setFavourite (0, true).wasOk()); // in another window
+    browser.update();
+    CHECK (browser.getTopRow() == top);
+    presets.initPatch();
+    browser.update();
+    CHECK (browser.getTopRow() == top); // there is nothing to show
+    presets.load (4);
+    browser.update();
+    CHECK (browser.getTopRow() <= 4);
+}
+
+TEST_CASE ("editor: without any favourites their list says how to get one")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    const Window window (synth);
+    const Browser browser (window);
+    const auto hasText = [&] { return detail (browser.browser->createComponentSnapshot (browser.list->getBounds().reduced (12), true, 1.0f)) > 0.0; };
+    CHECK (hasText());
+    browser.type ("nothing is called like this");
+    CHECK (! hasText());
+    browser.show ("Favourites");
+    CHECK (browser.getNumRows() == 0 && hasText());
+    CHECK (synth.getPresets().setFavourite (3, true).wasOk()); // there is one, but the search hides it
+    browser.update();
+    CHECK (browser.getNumRows() == 0 && ! hasText());
+}
+
+TEST_CASE ("editor: with the browser open, < and > go through what its list shows")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    const int last = presets.getNumPresets() - 1;
+    for (const int i : { 10, 20, 30 }) CHECK (presets.setFavourite (i, true).wasOk());
+    const Window window (synth);
+    const Browser browser (window);
+    auto &previous = browser.button ("<"), &next = browser.button (">");
+    const auto goes = [&] (juce::Button& button, std::initializer_list<int> through)
+    {
+        for (const int i : through)
+        {
+            button.onClick();
+            browser.update();
+            if (presets.getCurrentIndex() != i) INFO ("%s: %d instead of %d", button.getButtonText().toRawUTF8(), presets.getCurrentIndex(), i);
+            CHECK (presets.getCurrentIndex() == i);
+        }
+    };
+    browser.show ("Favourites");
+    presets.load (15); // is not in the list
+    goes (next, { 10, 20, 30, 10 });
+    goes (previous, { 30, 20, 10, 30 });
+    presets.initPatch();
+    goes (previous, { 30 });
+    CHECK (browser.list->getSelectedRow() == 2);
+    browser.type ("nothing is called like this");
+    goes (next, { 30 });
+
+    browser.browser->setVisible (false);
+    goes (next, { 31 });
+    presets.load (last);
+    goes (next, { 0, 1 });
+    goes (previous, { 0, last });
+}
+
+TEST_CASE ("editor: a preset that has just come can be seen, also when only the favourites were shown")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    CHECK (presets.setFavourite (3, true).wasOk());
+    const Window window (synth);
+    const Browser browser (window);
+    const auto save = [&] (const juce::String& name, const char* with)
+    {
+        browser.button ("Save as...").onClick();
+        juce::TextEditor* field = nullptr;
+        forEach<juce::TextEditor> (*browser.browser, [&] (juce::TextEditor& t) { if (t.getTitle() == "Name" && &t != browser.renamer) field = &t; });
+        field->setText (name);
+        juce::Button* button = nullptr;
+        forEach<juce::Button> (*field->getParentComponent(), [&] (juce::Button& b) { if (b.getButtonText() == with) button = &b; });
+        button->onClick();
+        CHECK (! field->getParentComponent()->isVisible());
+        browser.update();
+        CHECK (presets.getCurrent().name == name && browser.list->getSelectedRow() >= 0); // it is in the list
+    };
+    browser.show ("Favourites");
+    save ("Mine", "Save");
+    CHECK (browser.banks->getText() == "All banks");
+
+    // In the place of a favourite it is one
+    CHECK (browser.press (juce::KeyPress::F3Key));
+    browser.show ("Favourites");
+    save ("Mine", "Replace");
+    CHECK (browser.banks->getText() == "Favourites" && browser.getNumRows() == 2);
+
+    auto yours = presets.getCurrent();
+    yours.name = "Yours";
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile ("Yours.miguelo");
+    file.replaceWithText (PresetLibrary::toText (PresetLibrary::toJson (yours)));
+    browser.browser->importFiles ({ file.getFullPathName() });
+    file.deleteFile();
+    CHECK (presets.getCurrent().name == "Yours" && browser.banks->getText() == "All banks" && browser.list->getSelectedRow() >= 0);
+}
+
+TEST_CASE ("editor: a star that cannot be saved is not shown, and the window says why")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    const Window window (synth);
+    const Browser browser (window);
+    const auto inTheWay = PresetLibrary::getUserFolder().getSiblingFile ("favourites.json").getChildFile ("folder");
+    REQUIRE (inTheWay.createDirectory().wasOk());
+    CHECK (! showsMessage (browser.editor));
+    browser.star (2).setToggleState (true, juce::sendNotificationSync);
+    browser.update();
+    CHECK (! browser.star (2).getToggleState() && ! browser.presets.getPreset (2).isFavourite);
+    CHECK (showsMessage (browser.editor));
+}
+
+#if JUCE_LINUX // elsewhere the mouse belongs to the user, and nobody passes the messages on by hand
+namespace
+{
+/** A window on the screen, and what the system tells it about the mouse. */
+struct Screen
+{
+    explicit Screen (MigueloEditor& e) : editor (e)
+    {
+        editor.addToDesktop (0);
+        editor.setVisible (true);
+        rest();
+    }
+
+    /** Time for timers and the menus that come and go, and for every message, however slow the machine is. */
+    void rest (juce::uint32 milliseconds = 40) const
+    {
+        const auto start = juce::Time::getMillisecondCounter();
+        for (;;)
+        {
+            const bool isIdle = ! juce::detail::dispatchNextMessageOnSystemQueue (true);
+            if (juce::Time::getMillisecondCounter() - start >= (isIdle ? milliseconds : 5000)) return;
+            if (isIdle) juce::Thread::sleep (1);
+        }
+    }
+
+    using Type = juce::MouseInputSource::InputSourceType;
+    void send (juce::Component& c, juce::Point<float> place, int buttons, Type type = Type::mouse) const
+    {
+        const auto at = editor.getLocalPoint (&c, place);
+        if (type == Type::mouse) juce::Desktop::getInstance().getMainMouseSource().setScreenPosition (editor.localPointToGlobal (at));
+        if (buttons != 0) juce::ModifierKeys::currentModifiers = buttons;
+        editor.getPeer()->handleMouseEvent (type, at, buttons, 0.0f, 0.0f, juce::Time::currentTimeMillis());
+        juce::ModifierKeys::currentModifiers = buttons;
+    }
+    void click (juce::Component& c, juce::Point<float> place, int button = juce::ModifierKeys::leftButtonModifier) const
+    {
+        send (c, place, 0);
+        send (c, place, button);
+        rest (10);
+        send (c, place, 0);
+        rest();
+    }
+
+    MigueloEditor& editor;
+};
+} // namespace
+
+TEST_CASE ("editor: the mouse on a star changes that star and nothing else")
+{
+    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) return;
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    presets.load (3);
+    const Window window (synth);
+    const Screen screen (*window);
+    const Browser browser (window);
+    synth.setValue (oscParam (0, OscVolume), 12.0f);
+    presets.update();
+    screen.rest();
+    browser.list->grabKeyboardFocus();
+    const int steps = synth.getUndoManager().getUndoDescriptions().size();
+    const auto inRow = [&] (int row, float x) { return juce::Point<float> (x, (float) browser.list->getRowPosition (row, true).getCentreY()); };
+    const auto isAsBefore = [&]
+    {
+        return presets.getCurrentIndex() == 3 && presets.isModified() && browser.list->getSelectedRow() == 3 && browser.list->hasKeyboardFocus (false)
+               && browser.browser->isVisible() && synth.getUndoManager().getUndoDescriptions().size() == steps && juce::Component::getCurrentlyModalComponent() == nullptr;
+    };
+    CHECK (isAsBefore());
+
+    screen.click (*browser.list, inRow (5, 15.0f));
+    CHECK (presets.getPreset (5).isFavourite && isAsBefore());
+    screen.click (*browser.list, inRow (3, 1.0f)); // the current one, at the very edge
+    CHECK (presets.getPreset (3).isFavourite && isAsBefore());
+    for (int i = 0; i < 2; ++i) // a double click is on and off again, and does not close the browser
+    {
+        screen.send (*browser.list, inRow (7, 15.0f), juce::ModifierKeys::leftButtonModifier);
+        screen.send (*browser.list, inRow (7, 15.0f), 0);
+        screen.rest (10);
+        CHECK (presets.getPreset (7).isFavourite == (i == 0) && isAsBefore());
+    }
+    screen.send (*browser.list, inRow (8, 15.0f), juce::ModifierKeys::leftButtonModifier); // the user thinks better of it
+    screen.send (*browser.list, inRow (8, 200.0f), juce::ModifierKeys::leftButtonModifier);
+    screen.send (*browser.list, inRow (8, 200.0f), 0);
+    screen.rest();
+    CHECK (! presets.getPreset (8).isFavourite && isAsBefore());
+
+    screen.click (*browser.list, inRow (6, 100.0f));
+    CHECK (presets.getCurrentIndex() == 6 && ! presets.getPreset (6).isFavourite);
+}
+
+TEST_CASE ("editor: a click on a star means the preset that was there when the button went down")
+{
+    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) return;
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    for (const char* name : { "Alpha", "Beta", "Gamma" }) CHECK (presets.saveUserPreset (name, "Bass", {}, {}, {}, false).wasOk());
+    presets.load (presets.getNumPresets() - 3);
+    const Window window (synth);
+    const Screen screen (*window);
+    const Browser browser (window);
+    browser.show ("My presets");
+    screen.rest();
+    const auto rows = [&] { return browser.getRow (0) + ", " + browser.getRow (1) + ", " + browser.getRow (2); };
+    const auto place = browser.list->getRowPosition (1, true).getCentre().toFloat().withX (15.0f);
+    CHECK (rows() == "Alpha, Beta, Gamma" && browser.press (juce::KeyPress::F2Key));
+    browser.renamer->setText ("Zeta", false);
+
+    // The field loses the keyboard, which accepts the name, and Gamma moves up under the mouse
+    screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
+    screen.rest();
+    CHECK (rows() == "Beta, Gamma, Zeta");
+    screen.send (*browser.list, place, 0);
+    screen.rest();
+    CHECK (rows() == "Beta, favourite, Gamma, Zeta");
+
+    // The other way round, and the user lets go elsewhere. The next click means what is there now
+    CHECK (browser.press (juce::KeyPress::F2Key));
+    browser.renamer->setText ("Alpha", false);
+    screen.send (*browser.list, place, juce::ModifierKeys::leftButtonModifier);
+    screen.rest();
+    screen.send (*browser.list, place.withX (200.0f), juce::ModifierKeys::leftButtonModifier);
+    screen.send (*browser.list, place.withX (200.0f), 0);
+    screen.rest();
+    CHECK (rows() == "Alpha, Beta, favourite, Gamma");
+    screen.click (*browser.list, place);
+    CHECK (rows() == "Alpha, Beta, Gamma");
+}
+
+TEST_CASE ("editor: a finger that scrolls the list leaves the stars alone")
+{
+    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) return;
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    presets.load (3);
+    const Window window (synth);
+    const Screen screen (*window);
+    const Browser browser (window);
+    screen.rest();
+    const auto touch = [&] (float y, bool isDown) { screen.send (*browser.list, { 15.0f, y }, isDown ? juce::ModifierKeys::leftButtonModifier : 0, Screen::Type::touch); };
+    const auto countStars = [&]
+    {
+        int stars = 0;
+        for (int i = 0; i < presets.getNumPresets(); ++i) stars += presets.getPreset (i).isFavourite;
+        return stars;
+    };
+    // The star goes along with the finger, which is still on it at the end. (The list follows each move a little later.)
+    const float bottom = (float) browser.list->getRowPosition (9, true).getBottom() - 4.0f;
+    for (float y = bottom; y >= bottom - 150.0f; y -= 10.0f) touch (y, true);
+    CHECK (browser.getTopRow() > 2);
+    touch (bottom - 150.0f, false);
+    screen.rest();
+    CHECK (countStars() == 0 && presets.getCurrentIndex() == 3);
+
+    touch (bottom, true);
+    touch (bottom, false);
+    screen.rest();
+    CHECK (countStars() == 1 && presets.getCurrentIndex() == 3);
+}
+
+TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
+{
+    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) return;
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    CHECK (presets.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    presets.load (3);
+    const Window window (synth);
+    const Screen screen (*window);
+    const Browser browser (window);
+    screen.rest();
+    /** The title of the open menu and what can be chosen in it, as a screen reader finds them. One of them gets chosen, or none. */
+    const auto items = [&] (const juce::String& toChoose = {})
+    {
+        juce::StringArray found;
+        juce::AccessibilityHandler* chosen = nullptr;
+        if (auto* menu = juce::Component::getCurrentlyModalComponent())
+            forEach<juce::Component> (*menu, [&] (juce::Component& c)
+            {
+                auto* handler = c.getAccessibilityHandler();
+                if (handler == nullptr || handler->getRole() != juce::AccessibilityRole::menuItem) return;
+                found.add (handler->getTitle());
+                if (handler->getTitle() == toChoose) chosen = handler;
+            });
+        CHECK (toChoose.isEmpty() || chosen != nullptr);
+        if (chosen != nullptr) chosen->getActions().invoke (juce::AccessibilityActionType::press);
+        else                   juce::PopupMenu::dismissAllActiveMenus();
+        for (int i = 0; i < 100 && juce::Component::getCurrentlyModalComponent() != nullptr; ++i) screen.rest(); // it flashes first
+        screen.rest();
+        CHECK (juce::Component::getCurrentlyModalComponent() == nullptr);
+        return found.joinIntoString (", ");
+    };
+    const auto rightClick = [&] (int row, float x) { screen.click (*browser.list, { x, (float) browser.list->getRowPosition (row, true).getCentreY() }, juce::ModifierKeys::rightButtonModifier); };
+
+    // Far down in the list, which stays where it is
+    browser.list->scrollToEnsureRowIsOnscreen (95);
+    const int top = browser.getTopRow();
+    rightClick (95, 100.0f);
+    CHECK (items ("Add to favourites") == presets.getPreset (95).name + ", Load, Copy, Add to favourites");
+    CHECK (presets.getPreset (95).isFavourite && browser.getTopRow() == top);
+    rightClick (94, 15.0f); // on the star itself
+    CHECK (items() == presets.getPreset (94).name + ", Load, Copy, Add to favourites");
+    CHECK (! presets.getPreset (94).isFavourite && browser.getTopRow() == top);
+    rightClick (95, 15.0f);
+    CHECK (items ("Remove from favourites") == presets.getPreset (95).name + ", Load, Copy, Remove from favourites");
+    CHECK (! presets.getPreset (95).isFavourite && browser.getTopRow() == top && presets.getCurrentIndex() == 3);
+
+    // Delete, too, takes them from their list before anything else
+    auto& deleteButton = browser.button ("Delete");
+    CHECK (! deleteButton.isEnabled());
+    const int mine = presets.getNumPresets() - 1;
+    for (const int i : { 3, mine }) CHECK (presets.setFavourite (i, true).wasOk());
+    screen.rest();
+    browser.show ("Favourites");
+    CHECK (deleteButton.isEnabled());
+    screen.click (deleteButton, { 20.0f, 10.0f });
+    CHECK (items ("Remove from favourites") == "Remove from favourites"); // nobody can delete a sound of the factory's
+    CHECK (! presets.getPreset (3).isFavourite && browser.getNumRows() == 2 && ! deleteButton.isEnabled());
+    presets.load (mine);
+    screen.rest();
+    screen.click (deleteButton, { 20.0f, 10.0f });
+    CHECK (items() == "Remove from favourites, Delete this preset...");
+    CHECK (presets.getNumPresets() == mine + 1 && presets.getPreset (mine).isFavourite);
+}
+#endif
 
 TEST_CASE ("editor: opening and closing it changes nothing")
 {

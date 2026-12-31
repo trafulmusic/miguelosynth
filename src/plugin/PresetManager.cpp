@@ -107,6 +107,12 @@ void PresetManager::rescanUserFolder()
     refreshList();
 }
 
+void PresetManager::rescanFavourites()
+{
+    library->rescanFavourites();
+    refreshList();
+}
+
 int PresetManager::getCurrentIndex() const
 {
     const auto& presets = getList();
@@ -476,6 +482,14 @@ juce::Result PresetManager::deletePreset (int index)
         listed = false; // another one of this name does not take its place
         indexIsStale = true;
     }
+    refreshList();
+    return result;
+}
+
+juce::Result PresetManager::setFavourite (int index, bool isFavourite)
+{
+    if (! juce::isPositiveAndBelow (index, getNumPresets())) return juce::Result::fail ("There is no such preset.");
+    const auto result = library->setFavourite (getPreset (index), isFavourite);
     refreshList();
     return result;
 }

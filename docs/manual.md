@@ -69,8 +69,9 @@ En Linux, un clic en el plugin le quita el teclado al programa de música: convi
 ## Barra superior
 
 - **A / B** — la parte que se edita. **Solo** deja sonar únicamente esa parte.
-- **`<` `>`** y el nombre — preset anterior, siguiente, y el explorador. Un asterisco avisa que hay cambios sin guardar; un
-  candado, que hay [controles bloqueados](#bloquear-controles).
+- **`<` `>`** y el nombre — preset anterior, siguiente, y el explorador. Mientras está abierto, las flechas recorren lo que
+  muestra su lista. Un asterisco avisa que hay cambios sin guardar; un candado, que hay
+  [controles bloqueados](#bloquear-controles).
 - **Save** — guarda el sonido como preset propio.
 - **A/B** — compara dos versiones del sonido: cada una recuerda sus cambios.
 - **Undo / Redo** — deshace y rehace cualquier cambio, incluso cargar un preset.
@@ -235,6 +236,9 @@ y, apagado, no consume nada.
 El explorador se abre con un clic en el nombre del preset. Arriba se elige el banco y se busca (por nombre, categoría, autor o
 comentario); a la izquierda están las categorías. Las flechas del teclado cambian de preset mientras se escucha.
 
+- **Favourites** — este banco reúne los presets con estrella. Un clic en la estrella que cada preset tiene a la izquierda,
+  también los de fábrica, la enciende o la apaga; `F3` hace lo mismo con el que suena. En este banco, las teclas de borrar solo
+  quitan la estrella.
 - **Save as…** — nombre, categoría, autor, comentario y banco. Escribir un banco que no existe lo crea. **Revert** — vuelve a
   lo guardado.
 - **Clic derecho** en un preset — cambiarle el nombre (también con `F2`), copiarlo, pegar otro delante o en su lugar, o borrarlo.
@@ -267,6 +271,10 @@ archivo `.miguelobank` es un banco.
 | Windows | `Documentos\Miguelo Synth\Presets` |
 | macOS | `~/Library/Application Support/Miguelo Synth/Presets` |
 | Linux | `~/.local/share/Miguelo Synth/Presets` |
+
+Las estrellas están en el archivo `favourites.json`, al lado de esta carpeta: si se lleva solo *Presets* a otra computadora,
+quedan atrás. Un preset conserva la suya al mover su archivo o cambiarle el nombre, mientras no haya otro propio que se llame
+igual.
 
 ## MIDI
 

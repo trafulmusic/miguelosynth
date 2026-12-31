@@ -2,6 +2,7 @@
 // The preset library and what an instance does with it.
 #include "plugin/PluginProcessor.h"
 #include "plugin/RandomPatch.h"
+#include "support/CleanFolder.h"
 #include "support/MiniTest.h"
 #include "support/SylenthFiles.h"
 
@@ -19,19 +20,6 @@ using namespace sylenthfiles;
 
 namespace
 {
-/** Empties the (temporary) user folder. */
-struct CleanFolder
-{
-    CleanFolder()  { clean(); }
-    ~CleanFolder() { clean(); }
-    static void clean()
-    {
-        PresetLibrary::getUserFolder().deleteRecursively();
-        PresetLibrary::getUserFolder().createDirectory();
-        juce::SharedResourcePointer<PresetLibrary>()->rescan();
-    }
-};
-
 juce::File tempFile (const juce::String& name, const Bytes& content)
 {
     const auto file = PresetLibrary::getUserFolder().getSiblingFile (name);
@@ -1097,6 +1085,375 @@ TEST_CASE ("presets: a subfolder is a bank too, and banks survive a round trip")
     CHECK (m.getPreset (first).bank == "Live set");
     CHECK (m.getPreset (first + 1).bank == "Mine" && m.getPreset (first + 1).name == "Sound 3");
     CHECK (m.getPreset (first + 3).name == "Sound 1");
+}
+
+//==============================================================================
+namespace
+{
+juce::File favouritesFile() { return PresetLibrary::getUserFolder().getSiblingFile ("favourites.json"); }
+
+int countFavouritesInFile()
+{
+    const auto json = juce::JSON::parse (favouritesFile());
+    return json["presets"].size();
+}
+
+/** A sound with a comment by which the tests know it, whatever its name becomes. */
+PresetInfo sound (const juce::String& name, const juce::String& comment)
+{
+    PresetInfo p;
+    getDefaultValues (p.values.data());
+    p.values[(size_t) oscParam (0, OscVolume)] = 10.0f + (float) (comment.hash() % 80); // editing a bank compares the values as well
+    p.name = name;
+    p.category = "Bass";
+    p.comment = comment;
+    return p;
+}
+
+void write (const juce::String& path, const PresetInfo& p)
+{
+    const auto file = juce::File::createFileWithoutCheckingPath (PresetLibrary::getUserFolder().getFullPathName() + juce::File::getSeparatorString()
+                                                                 + path.replaceCharacter ('/', juce::File::getSeparatorChar())); // "~" is a name here, too
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText (PresetLibrary::toText (PresetLibrary::toJson (p)));
+}
+
+void move (const juce::String& from, const juce::String& to)
+{
+    const auto folder = PresetLibrary::getUserFolder();
+    folder.getChildFile (to).getParentDirectory().createDirectory();
+    CHECK (folder.getChildFile (from).moveFileTo (folder.getChildFile (to)));
+}
+
+int withComment (PresetManager& m, const juce::String& comment)
+{
+    for (int i = 0; i < m.getNumPresets(); ++i)
+        if (m.getPreset (i).comment == comment) return i;
+    return -1;
+}
+
+/** The comments of the user's sounds with a star, and the names of the factory's. */
+juce::String stars (PresetManager& m)
+{
+    juce::StringArray found;
+    for (int i = 0; i < m.getNumPresets(); ++i)
+        if (const auto& p = m.getPreset (i); p.isFavourite) found.add (p.isFactory ? p.name : p.comment);
+    return found.isEmpty() ? "none" : found.joinIntoString (", ");
+}
+
+/** One sound has a star, and something happens. */
+struct Story
+{
+    const char* what;
+    std::function<void()> begin;
+    const char* starred;
+    std::function<void (PresetManager&)> happens;
+    const char* end; // who has the star then
+};
+
+void tell (const Story& story, bool isInPlugin)
+{
+    const CleanFolder clean;
+    story.begin();
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    m.rescanUserFolder();
+    CHECK (m.setFavourite (withComment (m, story.starred), true).wasOk());
+    CHECK (stars (m) == story.starred);
+    story.happens (m);
+    const auto atOnce = stars (m);
+    m.rescanUserFolder();
+    const auto later = stars (m);
+    if (later != story.end || (isInPlugin && atOnce != later)) INFO ("%s: %s, then %s, not %s", story.what, atOnce.toRawUTF8(), later.toRawUTF8(), story.end);
+    CHECK (later == story.end);
+    CHECK (atOnce == later || ! isInPlugin);
+    CHECK (countFavouritesInFile() == (later == "none" ? 0 : 1));
+}
+
+const auto single = [] { write ("Foo.miguelo", sound ("Foo", "star")); };
+const auto zoo = [] { CHECK (PresetLibrary::writeBank (PresetLibrary::getUserFolder().getChildFile ("Zoo.miguelobank"), { sound ("BS Ape", "first ape"), sound ("PD Zebra", "zebra"), sound ("BS Ape", "star"), sound ("LD Cat", "cat") }).wasOk()); };
+const auto pair = [] { CHECK (PresetLibrary::writeBank (PresetLibrary::getUserFolder().getChildFile ("Zoo.miguelobank"), { sound ("BS Ape", "ape"), sound ("PD Zebra", "star") }).wasOk()); };
+} // namespace
+
+TEST_CASE ("presets: a star goes with its sound, whatever the plug-in does to it and to its neighbours")
+{
+    const Story stories[] {
+        { "importing a namesake", single, "star", [] (PresetManager& m)
+            {
+                const auto file = favouritesFile().getSiblingFile ("Foo.miguelo");
+                file.replaceWithText (PresetLibrary::toText (PresetLibrary::toJson (sound ("Foo", "imported"))));
+                PresetLibrary::Imported imported;
+                CHECK (m.importFile (file, imported).wasOk() && withComment (m, "imported") >= 0);
+                file.deleteFile();
+            }, "star" },
+        { "renaming it", single, "star", [] (PresetManager& m) { CHECK (m.renamePreset (withComment (m, "star"), "Bar").wasOk()); }, "star" },
+        { "replacing it", single, "star", [] (PresetManager& m) { m.load (withComment (m, "star")); CHECK (m.saveUserPreset ("Foo", "Bass", {}, "star", {}, true).wasOk()); }, "star" },
+        { "deleting it while a namesake is elsewhere", [] { single(); write ("Old/Foo.miguelo", sound ("Foo", "other")); }, "star", [] (PresetManager& m) { CHECK (m.deletePreset (withComment (m, "star")).wasOk()); }, "none" },
+
+        { "bank: replacing it", zoo, "star", [] (PresetManager& m) { m.load (withComment (m, "star")); CHECK (m.saveUserPreset ("BS Ape", "Bass", {}, "star", "Zoo", true).wasOk()); }, "star" },
+        { "bank: saving another one at the end", zoo, "star", [] (PresetManager& m) { CHECK (m.saveUserPreset ("BS New", "Bass", {}, "new", "Zoo", false).wasOk()); }, "star" },
+        { "bank: deleting the namesake before it", zoo, "star", [] (PresetManager& m) { CHECK (m.deletePreset (withComment (m, "first ape")).wasOk()); }, "star" },
+        { "bank: renaming the namesake before it", zoo, "star", [] (PresetManager& m) { CHECK (m.renamePreset (withComment (m, "first ape"), "X").wasOk()); }, "star" },
+        { "bank: renaming it", zoo, "star", [] (PresetManager& m) { CHECK (m.renamePreset (withComment (m, "star"), "X").wasOk()); }, "star" },
+        { "bank: renaming it like the first one", zoo, "zebra", [] (PresetManager& m) { CHECK (m.renamePreset (withComment (m, "zebra"), "BS Ape").wasOk()); }, "zebra" },
+        { "bank: renaming one before it like it", zoo, "star", [] (PresetManager& m) { CHECK (m.renamePreset (withComment (m, "zebra"), "BS Ape").wasOk()); }, "star" },
+        { "bank: pasting a namesake before the first one", zoo, "star", [] (PresetManager& m) { CHECK (m.paste (sound ("BS Ape", "pasted"), withComment (m, "first ape"), false).wasOk()); }, "star" },
+        { "bank: pasting something before it", zoo, "star", [] (PresetManager& m) { CHECK (m.paste (sound ("New", "pasted"), withComment (m, "zebra"), false).wasOk()); }, "star" },
+        { "bank: pasting over it", zoo, "star", [] (PresetManager& m) { CHECK (m.paste (sound ("New", "pasted"), withComment (m, "star"), true).wasOk()); }, "none" },
+        { "bank: pasting over the namesake before it", zoo, "star", [] (PresetManager& m) { CHECK (m.paste (sound ("New", "pasted"), withComment (m, "first ape"), true).wasOk()); }, "star" },
+        { "bank: deleting it", zoo, "star", [] (PresetManager& m) { CHECK (m.deletePreset (withComment (m, "star")).wasOk()); }, "none" },
+        { "bank: deleting all of it while a namesake is elsewhere", [] { pair(); write ("PD Zebra.miguelo", sound ("PD Zebra", "other")); }, "star", [] (PresetManager& m) { CHECK (m.deleteBank ("Zoo").wasOk()); }, "none" },
+        { "bank: deleting the only one while a namesake is elsewhere", [] { write ("Old/Foo.miguelo", sound ("Foo", "other")); CHECK (PresetLibrary::writeBank (PresetLibrary::getUserFolder().getChildFile ("Zoo.miguelobank"), { sound ("Foo", "star") }).wasOk()); },
+          "star", [] (PresetManager& m) { CHECK (m.deletePreset (withComment (m, "star")).wasOk()); }, "none" },
+        { "deleting a folder with it while a namesake is elsewhere", [] { write ("Live/Foo.miguelo", sound ("Foo", "star")); write ("Foo.miguelo", sound ("Foo", "other")); }, "star", [] (PresetManager& m) { CHECK (m.deleteBank ("Live").wasOk()); }, "none" },
+        { "a name that looks like a home folder", [] { write ("~Foo.miguelo", sound ("Foo", "star")); write ("Old/Foo.miguelo", sound ("Foo", "other")); }, "star", [] (PresetManager&) {}, "star" },
+    };
+    for (const auto& story : stories) tell (story, true);
+}
+
+TEST_CASE ("presets: a star finds its sound when people sort and rename the files")
+{
+    const Story stories[] {
+        { "a copy next to it", single, "star", [] (PresetManager&) { write ("Foo copy.miguelo", sound ("Foo", "copy")); }, "star" },
+        { "another name for the file", single, "star", [] (PresetManager&) { move ("Foo.miguelo", "Best.miguelo"); }, "star" },
+        { "into a folder", single, "star", [] (PresetManager&) { move ("Foo.miguelo", "Basses/Foo.miguelo"); }, "star" },
+        { "into a folder, and then another name in the plug-in", single, "star", [] (PresetManager& m)
+            {
+                move ("Foo.miguelo", "Basses/Foo.miguelo");
+                m.rescanUserFolder();
+                CHECK (m.renamePreset (withComment (m, "star"), "Bar").wasOk());
+            }, "star" },
+        { "into a folder, and then a namesake where it was", single, "star", [] (PresetManager& m)
+            {
+                move ("Foo.miguelo", "Basses/Foo.miguelo");
+                m.rescanUserFolder();
+                write ("Foo.miguelo", sound ("Foo", "new"));
+            }, "star" },
+        { "another name for the bank", pair, "star", [] (PresetManager&) { move ("Zoo.miguelobank", "Animals.miguelobank"); }, "star" },
+        { "a folder with the name of the bank", pair, "star", [] (PresetManager&) { write ("Zoo/PD Zebra.miguelo", sound ("PD Zebra", "other")); }, "star" },
+        { "another order in the bank", pair, "star", [] (PresetManager&)
+            {
+                CHECK (PresetLibrary::writeBank (PresetLibrary::getUserFolder().getChildFile ("Zoo.miguelobank"), { sound ("PD Zebra", "star"), sound ("X", "x"), sound ("BS Ape", "ape") }).wasOk());
+            }, "star" },
+    };
+    for (const auto& story : stories) tell (story, false);
+
+    // Where two could be it, none is, until there is only one
+    const CleanFolder clean;
+    single();
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    m.rescanUserFolder();
+    CHECK (m.setFavourite (withComment (m, "star"), true).wasOk());
+    move ("Foo.miguelo", "Basses/Foo.miguelo");
+    write ("Old/Foo.miguelo", sound ("Foo", "other"));
+    m.rescanUserFolder();
+    CHECK (stars (m) == "none" && countFavouritesInFile() == 1);
+    PresetLibrary::getUserFolder().getChildFile ("Old/Foo.miguelo").deleteFile();
+    m.rescanUserFolder();
+    CHECK (stars (m) == "star" && countFavouritesInFile() == 1);
+}
+
+TEST_CASE ("presets: of equal sounds in a bank, the star stays on the one that got it")
+{
+    const auto ape = sound ("BS Ape", "ape");
+    const auto isStarred = [&] (PresetManager& m, std::initializer_list<int> slots)
+    {
+        std::vector<int> found;
+        for (int i = 0; i < m.getNumPresets(); ++i)
+            if (m.getPreset (i).isFavourite) found.push_back (m.getPreset (i).slot);
+        return found == std::vector<int> (slots);
+    };
+    // Slots count the sounds. Something else may stand between them.
+    for (const bool withGuest : { false, true })
+    {
+        const CleanFolder clean;
+        const auto file = PresetLibrary::getUserFolder().getChildFile ("Zoo.miguelobank");
+        CHECK (PresetLibrary::writeBank (file, { ape, ape, sound ("PD Zebra", "zebra"), ape }).wasOk());
+        if (withGuest) file.replaceWithText (file.loadFileAsString().replaceFirstOccurrenceOf ("[", "[ { \"name\": \"BS Ape\", \"kind\": \"from the future\" },"));
+        MigueloProcessor synth;
+        auto& m = synth.getPresets();
+        m.rescanUserFolder();
+        const int first = indexOf (m, "BS Ape");
+        REQUIRE (first >= 0 && m.getNumPresets() == first + 4);
+
+        CHECK (m.setFavourite (first + 1, true).wasOk());
+        CHECK (isStarred (m, { 1 }));
+        CHECK (m.paste (ape, first, false).wasOk());
+        CHECK (isStarred (m, { 2 }));
+        CHECK (m.deletePreset (first).wasOk());
+        CHECK (isStarred (m, { 1 }));
+        CHECK (m.setFavourite (first + 3, true).wasOk());
+        CHECK (m.deletePreset (first + 1).wasOk());
+        CHECK (isStarred (m, { 2 }));
+        CHECK (m.setFavourite (first + 2, false).wasOk());
+        CHECK (isStarred (m, {}) && countFavouritesInFile() == 0);
+        CHECK (file.loadFileAsString().contains ("from the future") == withGuest);
+    }
+}
+
+TEST_CASE ("presets: factory sounds can have a star, and names that only look alike are others")
+{
+    const CleanFolder clean;
+    const auto& factory = PresetLibrary::getFactoryPresets();
+    REQUIRE (factory.size() > 5);
+    write ("Mine.miguelo", sound (factory[5].name, "mine"));
+    write ("ape.miguelo", sound ("bs ape", "small"));
+    write ("Ape 2.miguelo", sound ("BS Ape", "large"));
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    m.rescanUserFolder();
+    CHECK (m.setFavourite (5, true).wasOk());
+    CHECK (m.setFavourite (withComment (m, "large"), true).wasOk());
+    CHECK (stars (m) == factory[5].name + ", large");
+    CHECK (m.setFavourite (withComment (m, "mine"), true).wasOk());
+    CHECK (m.setFavourite (5, false).wasOk());
+    CHECK (stars (m) == "large, mine" || stars (m) == "mine, large");
+    CHECK (m.setFavourite (-1, true).failed() && m.setFavourite (m.getNumPresets(), true).failed());
+
+    // It belongs to the computer, not to the sound
+    CHECK (! PresetLibrary::toText (PresetLibrary::toJson (m.getPreset (withComment (m, "large")))).containsIgnoreCase ("favourite"));
+}
+
+TEST_CASE ("presets: a star is there for all instances at once, and other processes give some, too")
+{
+    const CleanFolder clean;
+    single();
+    zoo();
+    MigueloProcessor one, two;
+    auto& a = one.getPresets();
+    auto& b = two.getPresets();
+    a.rescanUserFolder();
+    b.rescanUserFolder();
+    CHECK (a.setFavourite (withComment (a, "first ape"), true).wasOk());
+    const juce::SharedResourcePointer<PresetLibrary> library;
+    library->dispatchPendingMessages();
+    CHECK (stars (b) == "first ape");
+
+    // The other process has a later version, which knows more
+    auto json = juce::JSON::parse (favouritesFile());
+    REQUIRE (json["presets"].isArray());
+    CHECK (json["format"].toString() == "miguelo-favourites" && (int) json["version"] == 1);
+    for (const char* entry : { R"({ "name": "PD Zebra", "colour": "green", "file": "Zoo.miguelobank" })", R"({ "name": "BS Ape", "file": "Zoo.miguelobank", "which": 1 })",
+                               R"({ "name": "From the future" })", R"({ "folder": "Pads" })", R"("a word")", "[ 7 ]" })
+        json["presets"].getArray()->add (juce::JSON::parse (juce::String (R"({ "x": )") + entry + " }")["x"]);
+    json.getDynamicObject()->setProperty ("sorting", "by hand");
+    favouritesFile().replaceWithText (juce::JSON::toString (json));
+
+    // A change starts from there
+    CHECK (b.setFavourite (0, true).wasOk());
+    CHECK (b.renamePreset (withComment (b, "zebra"), "PD Quagga").wasOk());
+    CHECK (b.setFavourite (0, false).wasOk());
+    CHECK (stars (b) == "first ape, zebra, star");
+    const auto text = favouritesFile().loadFileAsString();
+    for (const char* kept : { "green", "by hand", "From the future", "Pads", "a word", "7" }) CHECK (text.contains (kept));
+    CHECK (text.contains ("PD Quagga") && ! text.contains ("PD Zebra"));
+
+    // And who only looks at the list can ask for them
+    favouritesFile().deleteFile();
+    a.rescanFavourites();
+    CHECK (stars (a) == "none");
+}
+
+TEST_CASE ("presets: no star gets lost when favourites.json is damaged or out of reach")
+{
+    const CleanFolder clean;
+    single();
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    m.rescanUserFolder();
+    const auto file = favouritesFile(), elsewhere = file.getSiblingFile ("favourites elsewhere.json"), damaged = file.getSiblingFile ("favourites (damaged).json");
+    for (const int i : { 0, 1, 2 }) CHECK (m.setFavourite (i, true).wasOk());
+    const auto three = stars (m), text = file.loadFileAsString();
+
+    // It is there but cannot be read, as when another program has it open
+    CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk());
+    const auto refused = m.setFavourite (3, true);
+    CHECK (refused.failed() && refused.getErrorMessage().contains ("favourites.json"));
+    CHECK (m.setFavourite (0, false).failed());
+    CHECK (m.renamePreset (withComment (m, "star"), "Bar").wasOk()); // this goes on
+    CHECK (stars (m) == three);
+    CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file));
+    m.rescanUserFolder();
+    CHECK (stars (m) == three && file.loadFileAsString() == text);
+
+    // It cannot be written: a link leads to where no file can be
+    CHECK (file.moveFileTo (elsewhere));
+    const auto blocked = file.getSiblingFile ("not a folder");
+    blocked.replaceWithText ("x");
+    if (blocked.getChildFile ("favourites.json").createSymbolicLink (file, true)) // Windows may not let us
+    {
+        CHECK (m.setFavourite (3, true).failed());
+        CHECK (stars (m) == "none");
+        CHECK (file.deleteFile());
+    }
+    blocked.deleteFile();
+    CHECK (elsewhere.moveFileTo (file));
+
+    // It is damaged: nobody knows what it said, but the user may still find out
+    const auto half = text.substring (0, text.length() / 2);
+    file.replaceWithText (half, false, false, nullptr);
+    CHECK (m.setFavourite (3, true).wasOk());
+    CHECK (stars (m) == m.getPreset (3).name && countFavouritesInFile() == 1);
+    CHECK (damaged.loadFileAsString() == half);
+    file.replaceWithText ("[]");
+    m.rescanUserFolder();
+    CHECK (stars (m) == "none" && damaged.loadFileAsString() == half);
+    CHECK (file.getParentDirectory().getNumberOfChildFiles (juce::File::findFiles, "favourites (damaged)*") == 2);
+
+    // Not all that looks odd is damaged
+    file.replaceWithText (juce::String::charToString (0xfeff) + text); // some editors begin every file like this
+    m.rescanUserFolder();
+    CHECK (stars (m) == three);
+    file.replaceWithText ({});
+    CHECK (m.setFavourite (3, true).wasOk());
+    CHECK (file.getParentDirectory().getNumberOfChildFiles (juce::File::findFiles, "favourites*") == 3);
+}
+
+TEST_CASE ("presets: the list is copied and announced only when a star has come or gone")
+{
+    struct Counter : juce::ChangeListener
+    {
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { ++messages; }
+        int messages = 0;
+    };
+    const CleanFolder clean;
+    zoo();
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const juce::SharedResourcePointer<PresetLibrary> library;
+    m.rescanUserFolder();
+    library->dispatchPendingMessages();
+    m.dispatchPendingMessages();
+    Counter fromLibrary, fromManager;
+    library->addChangeListener (&fromLibrary);
+    m.addChangeListener (&fromManager);
+    /** Whether there is another list, and whether everybody hears of it. */
+    const auto isNews = [&] (const std::function<void()>& change)
+    {
+        const auto before = library->getPresets();
+        fromLibrary.messages = fromManager.messages = 0;
+        change();
+        library->dispatchPendingMessages();
+        m.dispatchPendingMessages();
+        const bool isAnother = library->getPresets() != before;
+        CHECK (fromLibrary.messages == (isAnother ? 1 : 0) && fromManager.messages == (isAnother ? 1 : 0));
+        return isAnother;
+    };
+    const int ape = withComment (m, "star");
+    CHECK (! isNews ([&] { CHECK (m.setFavourite (ape, false).wasOk()); }));
+    CHECK (! favouritesFile().exists());
+    CHECK (isNews ([&] { CHECK (m.setFavourite (ape, true).wasOk()); }));
+    favouritesFile().setLastModificationTime (juce::Time (2020, 0, 1, 0, 0));
+    const auto written = favouritesFile().getLastModificationTime();
+    CHECK (! isNews ([&] { CHECK (m.setFavourite (ape, true).wasOk()); }));
+    CHECK (! isNews ([&] { m.rescanUserFolder(); }));
+    CHECK (! isNews ([&] { m.rescanFavourites(); }));
+    CHECK (isNews ([&] { CHECK (m.renamePreset (withComment (m, "cat"), "LD Lynx").wasOk()); })); // the list, but no star
+    CHECK (favouritesFile().getLastModificationTime() == written);
+    CHECK (isNews ([&] { CHECK (m.setFavourite (ape, false).wasOk()); }));
+    library->removeChangeListener (&fromLibrary);
+    m.removeChangeListener (&fromManager);
 }
 
 TEST_CASE ("presets: Randomise makes sound, at a sensible level")

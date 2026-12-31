@@ -85,6 +85,7 @@ private:
     void touched (const ParamControl&, bool editing);
     void selectPart (int);
     void setBrowserOpen (bool);
+    void stepPreset (int direction);
     void showPanels();
     void showMenu();
     void restoreMidiMap();
