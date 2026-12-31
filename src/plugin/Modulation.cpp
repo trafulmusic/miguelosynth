@@ -98,27 +98,37 @@ std::array<ModRange, (size_t) ModDest::Count> modulationRanges (const PatchSetti
         isLimited = isLimited || std::fabs (lfo.output (wave, gain.high) - lfo.output (wave, gain.low) - (wave + lfo.offset) * (gain.high - gain.low)) > 1.0e-4f;
     }
 
+    auto hasLfo = [&] (const Amounts& row) { return std::fabs (row[lfo1]) + std::fabs (row[lfo2]) > 0.0f; };
+    const int numBlocks = hasLfo (gains[0]) || hasLfo (gains[1]) ? 2 : 1;
     std::array<ModRange, (size_t) ModDest::Count> ranges;
     for (size_t d = 0; d < ranges.size(); ++d)
     {
         const auto& direct = amounts[d];
         ranges[d] = total (direct);
-        if (isLimited || ! (std::fabs (direct[lfo1]) + std::fabs (direct[lfo2]) > 0.0f)) continue;
+        if (isLimited || ! hasLfo (direct)) continue;
 
         // What moves the gain of an LFO may also go where the LFO goes, or move the other gain the opposite way, and so take back
-        // what it adds. With both LFOs at one end or the other of their waves it is all one sum again, unless a gain gets to its limit
+        // what it adds. With both LFOs at one end or the other of their waves it is all one sum again, unless a gain gets to its
+        // limit. An LFO in one of the gains is such a sum itself, with the wave that it had in the block before
         ModRange ends { widest.high, widest.low };
-        for (const float wave1 : { -1.0f, 1.0f })
-            for (const float wave2 : { -1.0f, 1.0f })
+        for (int waves = 0; waves < 1 << (2 * numBlocks); ++waves) // a bit for each LFO in each block
+        {
+            auto row = direct;
+            float still = 0.0f;
+            for (int block = 0; block < numBlocks; ++block)
             {
-                const float still = direct[lfo1] * s.lfo[0].output (wave1, 0.0f) + direct[lfo2] * s.lfo[1].output (wave2, 0.0f);
-                const float through1 = direct[lfo1] * (wave1 + s.lfo[0].offset), through2 = direct[lfo2] * (wave2 + s.lfo[1].offset);
-                auto row = direct;
-                row[lfo1] = row[lfo2] = 0.0f;
-                for (size_t i = 0; i < row.size(); ++i) row[i] += through1 * gains[0][i] + through2 * gains[1][i];
-                const auto sum = total (row);
-                ends = { std::min (ends.low, still + sum.low), std::max (ends.high, still + sum.high) };
+                const std::array<float, 2> through { std::exchange (row[lfo1], 0.0f), std::exchange (row[lfo2], 0.0f) };
+                for (size_t l = 0; l < 2; ++l)
+                {
+                    const auto& lfo = s.lfo[l];
+                    const float wave = ((waves >> (2 * block + (int) l)) & 1) != 0 ? 1.0f : -1.0f;
+                    still += through[l] * lfo.output (wave, 0.0f);
+                    for (size_t i = 0; i < row.size(); ++i) row[i] += through[l] * (wave + lfo.offset) * gains[l][i];
+                }
             }
+            const auto sum = total (row);
+            ends = { std::min (ends.low, still + sum.low), std::max (ends.high, still + sum.high) };
+        }
         ranges[d] = ends;
     }
     return ranges;

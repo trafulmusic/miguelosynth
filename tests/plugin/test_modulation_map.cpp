@@ -130,9 +130,9 @@ Ranges letAllJump (const PatchSettings& s, Rng& rng)
     Ranges seen {};
     std::array<float, 2> waves {};
     auto jump = [&rng] (float& now, float low, float high) { if (rng.next01() < 0.25f) now = low + (high - low) * anywhere (rng); };
-    for (int i = 0; i < 6000; ++i)
+    for (int i = 0; i < 12000; ++i)
     {
-        const bool hasFollowed = i % 2 == 1;
+        const bool jumps = i % 3 == 0, hasFollowed = i % 3 == 2; // it takes two blocks if an LFO moves the gain of the other one
         for (int m = 1; m < kNumSources; ++m)
         {
             auto& now = sources[(size_t) m];
@@ -142,7 +142,7 @@ Ranges letAllJump (const PatchSettings& s, Rng& rng)
                 jump (waves[l], -1.0f, 1.0f);
                 now = s.lfo[l].output (waves[l], mods[l == 0 ? ModDest::Lfo1Gain : ModDest::Lfo2Gain]); // by the modulation of the block before, as in a voice
             }
-            else if (hasFollowed) continue;
+            else if (! jumps) continue;
             else if (m == (int) ModSource::PitchBend || m == (int) ModSource::NoteRandom) jump (now, -1.0f, 1.0f);
             else if (m == (int) ModSource::KeyTrack) jump (now, -9.0f / 120.0f, 118.0f / 120.0f);
             else jump (now, 0.0f, 1.0f);
@@ -236,6 +236,18 @@ TEST_CASE ("modulation map: ranges that are easy to work out")
     // One that goes twice as far down turns itself up, upside down and back again, until the gain gets to its limit of 4
     connect (v, lfoParam (1, LfoDest1), ModDest::Lfo2Gain, 100.0f);
     check (ModDest::Lfo2Gain, -8.0, 8.75);
+
+    // The wheel closes the filter, and brings in an LFO that shakes the gain of the other one. So the filter never opens
+    for (const int l : { 0, 1 })
+    {
+        const ModDest gains[] { ModDest::Lfo1Gain, ModDest::Lfo2Gain };
+        v = init();
+        v[(size_t) lfoParam (0, LfoGain)] = v[(size_t) lfoParam (1, LfoGain)] = 0.0f;
+        connect (v, lfoParam (l, LfoDest1), gains[1 - l], 100.0f);
+        connect (v, lfoParam (1 - l, LfoDest1), ModDest::CutoffA, 100.0f);
+        setRow (v, 0, ModSource::ModWheel, gains[l], 100.0f, ModDest::CutoffA, -100.0f);
+        check (ModDest::CutoffA, -240.0, 0.0);
+    }
 }
 
 TEST_CASE ("modulation map: an LFO that moves its own gain")
