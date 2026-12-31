@@ -33,6 +33,7 @@ float chordPeak (PatchValues values)
 }
 
 constexpr float kSilent = 1.0e-3f, kLoudest = 1.0f; // peaks of a chord
+constexpr float kLowestMain = 15.0f;
 constexpr int kTries = 12;
 
 /** Chance makes some patches fifty times louder than others. Returns the peak of a chord after that. */
@@ -46,9 +47,13 @@ float setVolume (PatchValues& v, const FixedValues& fixed)
     {
         v[(size_t) volume] = 100.0f;
         const float peak = chordPeak (v);
-        v[(size_t) volume] = sanitiseValue (paramInfo (volume), std::max (15.0f, mainPosition (wantedPeak / std::max (kSilent, peak))));
+        v[(size_t) volume] = sanitiseValue (paramInfo (volume), std::max (kLowestMain, mainPosition (wantedPeak / std::max (kSilent, peak))));
         return peak * mainGain (v[(size_t) volume]);
     }
+
+    // So close to zero, Main is not the level of a sound but waits to be faded in. Then the others are for where Init has it
+    const float fixedMain = v[(size_t) volume];
+    if (fixedMain < kLowestMain) v[(size_t) volume] = paramInfo (volume).def;
 
     // The levels of the two parts do it as well or, where they are fixed too, those of their oscillators
     std::vector<int> levels;
@@ -66,6 +71,7 @@ float setVolume (PatchValues& v, const FixedValues& fixed)
         for (const int level : levels) v[(size_t) level] *= change;
         peak = chordPeak (v);
     }
+    v[(size_t) volume] = fixedMain;
     return peak;
 }
 

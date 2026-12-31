@@ -1590,6 +1590,7 @@ TEST_CASE ("presets: Randomise does so around what is locked, too")
     struct Case { const char* what; FixedValues fixed; bool everything; };
     const Case cases[] { { "Main at 70 %", { { main, 70.0f } }, false },
                          { "Main at 100 %", { { main, 100.0f } }, false },
+                         { "Main at 0 %, for now", { { main, 0.0f } }, false },
                          { "the whole mixer", { { mixA, 50.0f }, { mixB, 50.0f }, { main, 70.0f } }, false },
                          { "Osc A1 switched off", { { oscParam (0, OscVoices), 0.0f } }, false },
                          { "Main at 70 %, really everything else", { { main, 70.0f } }, true } };
@@ -1603,9 +1604,10 @@ TEST_CASE ("presets: Randomise does so around what is locked, too")
             const double start = juce::Time::getMillisecondCounterHiRes();
             PatchValues now {};
             getDefaultValues (now.data());
-            const auto values = c.everything ? wildPatch (rng, now, c.fixed) : randomPatch (rng, c.fixed);
+            auto values = c.everything ? wildPatch (rng, now, c.fixed) : randomPatch (rng, c.fixed);
             thinking += juce::Time::getMillisecondCounterHiRes() - start;
             CHECK (std::all_of (c.fixed.begin(), c.fixed.end(), [&] (const auto& f) { return juce::exactlyEqual (values[(size_t) f.first], f.second); }));
+            if (values[(size_t) main] <= 0.0f) values[(size_t) main] = paramInfo (main).def;
             const float peak = peakOf (synth, values);
             quietest = std::min (quietest, peak);
             loudest = std::max (loudest, peak);
