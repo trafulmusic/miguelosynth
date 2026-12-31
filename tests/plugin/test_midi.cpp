@@ -3,9 +3,23 @@
 #include "plugin/PluginProcessor.h"
 #include "support/MiniTest.h"
 
+#include <cstdlib>
+#include <new>
 #include <thread>
 
 using namespace miguelo;
+
+// Every test may see how often its thread asks for memory
+static thread_local int allocations = 0;
+
+void* operator new (std::size_t size)
+{
+    ++allocations;
+    if (void* memory = std::malloc (std::max<std::size_t> (1, size))) return memory;
+    throw std::bad_alloc();
+}
+void operator delete (void* memory) noexcept              { std::free (memory); }
+void operator delete (void* memory, std::size_t) noexcept { std::free (memory); }
 
 namespace
 {
@@ -99,6 +113,22 @@ struct FakeHost : juce::AudioPlayHead
     juce::Optional<PositionInfo> getPosition() const override { return info; }
 };
 } // namespace
+
+TEST_CASE ("midi: the audio thread asks for no memory, not even when a parameter moves for the first time")
+{
+    MigueloProcessor synth; // nobody has moved anything yet
+    synth.prepareToPlay (48000.0, 512);
+    juce::AudioBuffer<float> audio (2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+    for (int cc = 0; cc < 128; ++cc) midi.addEvent (juce::MidiMessage::controllerEvent (1, cc, 100), 1 + cc);
+    midi.addEvent (juce::MidiMessage::pitchWheel (1, 9000), 200);
+
+    const int before = allocations;
+    for (int i = 0; i < kNumParams; ++i) synth.getParam (i).setValueNotifyingHost (synth.getParam (i).getValue() < 0.5f ? 1.0f : 0.0f); // as the wrappers do
+    synth.processBlock (audio, midi);
+    CHECK (allocations == before);
+}
 
 TEST_CASE ("midi: notes start and end at their sample")
 {

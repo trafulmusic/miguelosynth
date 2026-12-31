@@ -102,6 +102,7 @@ MigueloProcessor::MigueloProcessor (int factoryPreset)
     {
         params[(size_t) i] = apvts.getParameter (juce::String (paramInfo (i).id));
         jassert (params[(size_t) i] != nullptr);
+        params[(size_t) i]->sendValueChangedMessageToListeners (params[(size_t) i]->getValue()); // JUCE takes memory for the first of these
         params[(size_t) i]->addListener (this);
     }
     presets.onLocksChanged = [this] { tellHostOfNewState(); };
