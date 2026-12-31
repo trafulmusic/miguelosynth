@@ -34,6 +34,54 @@ int differences (MigueloProcessor& a, MigueloProcessor& b)
     }
     return count;
 }
+
+juce::MemoryBlock saved (MigueloProcessor& p)
+{
+    juce::MemoryBlock session;
+    p.getStateInformation (session);
+    return session;
+}
+
+void open (MigueloProcessor& p, const juce::MemoryBlock& session)
+{
+    p.setStateInformation (session.getData(), (int) session.getSize());
+    p.update();
+}
+
+using Edit = std::function<void (juce::XmlElement& preset, juce::XmlElement& values)>;
+
+juce::MemoryBlock edited (const juce::MemoryBlock& session, int version, const Edit& edit)
+{
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize());
+    xml->setAttribute ("version", version);
+    if (version < 2) xml->removeAttribute ("exportUltra");
+    edit (*xml->getChildByName ("Preset"), *xml->getChildByName ("MigueloSynth"));
+    juce::MemoryBlock result;
+    juce::AudioProcessor::copyXmlToBinary (*xml, result);
+    return result;
+}
+
+/** A sound as version 1.0 describes it. */
+juce::String withoutNews (PresetInfo sound)
+{
+    for (int i = 0; i < kNumParams; ++i)
+        if (auto& value = sound.values[(size_t) i]; i >= kOldParams || (paramInfo (i).firstChoices > 0 && value >= (float) paramInfo (i).firstChoices)) value = paramInfo (i).def;
+    return PresetLibrary::toText (PresetLibrary::toJson (sound), true);
+}
+
+/** Version 1.0 loads what it knows, passes on the rest as it is, and describes the preset anew. Then somebody may do something. */
+juce::MemoryBlock throughVersion1 (const juce::MemoryBlock& session, const Edit& edit = {})
+{
+    return edited (session, 1, [&edit] (juce::XmlElement& preset, juce::XmlElement& values)
+    {
+        preset.removeAttribute ("locks");
+        if (PresetInfo original; PresetLibrary::fromJson (juce::JSON::parse (preset.getStringAttribute ("original")), original)) preset.setAttribute ("original", withoutNews (original));
+        for (auto* param : values.getChildIterator())
+            if (const auto& info = paramInfo (findParam (param->getStringAttribute ("id").toStdString())); info.firstChoices > 0)
+                param->setAttribute ("value", std::min ((double) info.firstChoices - 1.0, param->getDoubleAttribute ("value")));
+        if (edit) edit (preset, values);
+    });
+}
 } // namespace
 
 TEST_CASE ("plugin: the host sees every parameter of the table, with the same texts")
@@ -265,20 +313,6 @@ TEST_CASE ("plugin: a session of version 1.0 sounds as it did")
 
 TEST_CASE ("plugin: a song that goes through version 1.0 comes back as it was, or without what is new if there is another sound in it by now")
 {
-    // That version loads what it knows, passes on the rest as it is, and describes the preset anew
-    const auto throughVersion1 = [] (juce::MemoryBlock session, const juce::String& another)
-    {
-        const auto xml = juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize());
-        xml->setAttribute ("version", 1);
-        xml->removeAttribute ("exportUltra");
-        xml->getChildByName ("Preset")->removeAttribute ("locks");
-        if (another.isNotEmpty()) xml->getChildByName ("Preset")->setAttribute ("name", another);
-        for (auto* param : xml->getChildByName ("MigueloSynth")->getChildIterator())
-            if (const auto& info = paramInfo (findParam (param->getStringAttribute ("id").toStdString())); info.firstChoices > 0)
-                param->setAttribute ("value", std::min ((double) info.firstChoices - 1.0, param->getDoubleAttribute ("value")));
-        juce::AudioProcessor::copyXmlToBinary (*xml, session);
-        return session;
-    };
     MigueloProcessor synth, other;
     const int width = lfoParam (0, LfoDest1), reverb = lfoParam (1, LfoDest2);
     synth.getPresets().loadFactoryPreset (5);
@@ -287,28 +321,121 @@ TEST_CASE ("plugin: a song that goes through version 1.0 comes back as it was, o
     synth.setValue (oscWidthParam (1), -60.0f);
     synth.setValue (kArpSwingParam, 40.0f);
     synth.setValue (kAmpLinkParam, 1.0f);
-    juce::MemoryBlock session;
-    synth.getStateInformation (session);
+    auto session = saved (synth);
     for (int round = 0; round < 2; ++round)
     {
-        const auto returned = throughVersion1 (session, {});
         other.getPresets().loadFactoryPreset (9);
-        other.setStateInformation (returned.getData(), (int) returned.getSize());
+        open (other, throughVersion1 (session));
         CHECK (differences (synth, other) == 0);
-        other.getStateInformation (session);
+        session = saved (other);
     }
 
-    const auto returned = throughVersion1 (session, "Chosen there");
-    other.setStateInformation (returned.getData(), (int) returned.getSize());
+    open (other, throughVersion1 (session, [] (juce::XmlElement& preset, juce::XmlElement&) { preset.setAttribute ("name", "Chosen there"); }));
     int different = 0;
     for (int i = 0; i < kNumParams; ++i)
         different += juce::exactlyEqual (other.getValue (i), i == width || i >= kOldParams ? paramInfo (i).def : synth.getValue (i)) ? 0 : 1;
     CHECK (different == 0);
-    other.getPresets().update();
     other.setValue (width, (float) ModDest::WidthB); // and from now on it is a sound like any other
-    other.getStateInformation (session);
-    synth.setStateInformation (session.getData(), (int) session.getSize());
+    open (synth, saved (other));
     CHECK (differences (synth, other) == 0);
+
+    // What nobody has touched does not look as if. The text of a preset is not exact enough for the first steps of this knob
+    synth.setValue (compParam (CmpRatio), 1.00007f);
+    open (synth, edited (saved (synth), 2, [] (juce::XmlElement& preset, juce::XmlElement&) { preset.removeAttribute ("original"); })); // so it is as it was loaded
+    open (other, throughVersion1 (saved (synth)));
+    CHECK (differences (synth, other) == 0);
+    CHECK (! synth.getPresets().isModified() && ! other.getPresets().isModified());
+}
+
+TEST_CASE ("plugin: all random sounds have the same name, but after version 1.0 a song knows whether it is another one")
+{
+    MigueloProcessor synth, there, other;
+    for (int round = 0; round < 10; ++round)
+    {
+        synth.getPresets().randomise (round >= 5);
+        there.getPresets().randomise (round >= 5);
+        CHECK (synth.getPresets().getCurrent().name == there.getPresets().getCurrent().name);
+        for (int i = kOldParams; i < kNumParams; ++i) synth.setValue (i, paramInfo (i).max);
+        if (round % 2 > 0) synth.setValue (filterParam (0, FltCutoff), 500.0f); // so that the song describes the original
+        const auto session = saved (synth);
+        open (other, throughVersion1 (session));
+        CHECK (differences (synth, other) == 0);
+
+        open (other, throughVersion1 (session, [&there] (juce::XmlElement& preset, juce::XmlElement& values)
+        {
+            preset.removeAttribute ("original");
+            for (int i = 0; i < kOldParams; ++i)
+                values.getChildByAttribute ("id", paramInfo (i).id)->setAttribute ("value", there.getValue (i) < (float) paramInfo (i).firstChoices || paramInfo (i).firstChoices == 0 ? there.getValue (i) : 0.0f);
+        }));
+        for (int i = kOldParams; i < kNumParams; ++i) CHECK (juce::exactlyEqual (other.getValue (i), paramInfo (i).def));
+    }
+}
+
+TEST_CASE ("plugin: after version 1.0 a song tells an own preset from the factory's of the same name, and knows what was saved there")
+{
+    MigueloProcessor synth, other;
+    const auto countNews = [&] (bool isFactory) // when somebody has chosen or saved a sound of this name there
+    {
+        open (other, throughVersion1 (saved (synth), [&] (juce::XmlElement& preset, juce::XmlElement& values)
+        {
+            preset.setAttribute ("factory", isFactory);
+            preset.removeAttribute ("original");
+            values.getChildByAttribute ("id", paramInfo (filterParam (0, FltCutoff)).id)->setAttribute ("value", 500.0);
+        }));
+        int count = 0;
+        for (int i = kOldParams; i < kNumParams; ++i) count += juce::exactlyEqual (other.getValue (i), synth.getValue (i)) ? 1 : 0;
+        return count;
+    };
+    for (const bool wasFactory : { false, true })
+    {
+        synth.getPresets().loadFactoryPreset (5);
+        open (synth, edited (saved (synth), 2, [&] (juce::XmlElement& preset, juce::XmlElement&) { preset.setAttribute ("factory", wasFactory); }));
+        for (int i = kOldParams; i < kNumParams; ++i) synth.setValue (i, paramInfo (i).max);
+        if (! wasFactory) CHECK (countNews (true) == 0);
+        synth.setValue (arpParam (ArpWrap), synth.getValue (arpParam (ArpWrap)) > 0.5f ? 0.0f : 1.0f); // a list or a switch, by which it knows the sound
+        CHECK (countNews (false) == kNumParams - kOldParams);
+    }
+}
+
+TEST_CASE ("plugin: after version 1.0, Revert still brings back all of a sound")
+{
+    const int width = oscWidthParam (0), dest = lfoParam (0, LfoDest1), otherDest = lfoParam (1, LfoDest2), cutoff = filterParam (0, FltCutoff);
+    MigueloProcessor synth, other;
+    synth.getPresets().loadFactoryPreset (5);
+    synth.setValue (width, 40.0f);
+    synth.setValue (dest, (float) ModDest::WidthA);
+    synth.setValue (otherDest, (float) ModDest::None);
+    synth.setValue (cutoff, 2000.0f);
+    open (synth, edited (saved (synth), 2, [] (juce::XmlElement& preset, juce::XmlElement&) { preset.removeAttribute ("original"); })); // so it is as it was loaded
+    CHECK (! synth.getPresets().isModified());
+
+    const auto check = [&] (const Edit& edit)
+    {
+        open (other, throughVersion1 (saved (synth), edit));
+        CHECK (other.getPresets().isModified());
+        other.getPresets().revert();
+        other.update();
+        CHECK (! other.getPresets().isModified());
+        CHECK_NEAR (other.getValue (width), 40.0f, 0.01f);
+        CHECK (juce::exactlyEqual (other.getValue (dest), (float) ModDest::WidthA));
+        CHECK (juce::exactlyEqual (other.getValue (otherDest), (float) ModDest::None));
+        CHECK_NEAR (other.getValue (cutoff), 2000.0f, 1.0f);
+    };
+    check ([&] (juce::XmlElement& preset, juce::XmlElement& values) // touched there
+    {
+        PresetInfo original;
+        for (int i = 0; i < kNumParams; ++i) original.values[(size_t) i] = synth.getValue (i);
+        preset.setAttribute ("original", withoutNews (original));
+        values.getChildByAttribute ("id", paramInfo (cutoff).id)->setAttribute ("value", 500.0);
+        values.getChildByAttribute ("id", paramInfo (dest).id)->setAttribute ("value", (int) ModDest::VolumeA);
+    });
+    synth.setValue (width, 10.0f); // here, but only what version 1.0 does not see
+    synth.setValue (otherDest, (float) ModDest::WidthB);
+    synth.update();
+    check ([] (juce::XmlElement& preset, juce::XmlElement&) { preset.removeAttribute ("original"); });
+    synth.setValue (dest, (float) ModDest::VolumeA); // or more
+    synth.setValue (cutoff, 500.0f);
+    check ({});
 }
 
 TEST_CASE ("plugin: what a later version has added to a song stays in it as long as its sound, and is not heard here")
@@ -319,44 +446,40 @@ TEST_CASE ("plugin: what a later version has added to a song stays in it as long
     const auto id = juce::String (paramInfo (unknown).id);
     synth.setValue (unknown, (float) ModDest::None);
     synth.setValue (known, (float) ModDest::WidthAB);
-    juce::MemoryBlock session;
-    synth.getStateInformation (session);
-    const auto read = [&] { return juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize()); };
-    const auto xml = read();
-    xml->setAttribute ("version", 3);
-    auto* values = xml->getChildByName ("MigueloSynth");
-    REQUIRE (values != nullptr);
-    values->getChildByAttribute ("id", id)->setAttribute ("newValue", (int) ModDest::Count);
-    auto* added = values->createNewChildElement ("PARAM");
-    added->setAttribute ("id", "of_a_later_version");
-    added->setAttribute ("value", 50.0);
-    juce::AudioProcessor::copyXmlToBinary (*xml, session);
+    auto session = edited (saved (synth), 3, [&id] (juce::XmlElement&, juce::XmlElement& values)
+    {
+        for (const auto* attribute : { "newValue", "loaded" }) values.getChildByAttribute ("id", id)->setAttribute (attribute, (int) ModDest::Count);
+        auto* added = values.createNewChildElement ("PARAM");
+        added->setAttribute ("id", "of_a_later_version");
+        added->setAttribute ("value", 50.0);
+    });
 
+    const auto read = [&] { return juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize()); };
     const auto isStillThere = [&]
     {
-        const auto saved = read();
-        const auto* all = saved->getChildByName ("MigueloSynth");
+        const auto xml = read();
+        const auto* all = xml->getChildByName ("MigueloSynth");
         const auto* param = all->getChildByAttribute ("id", "of_a_later_version");
         const auto* dest = all->getChildByAttribute ("id", id);
         const bool isThere = param != nullptr;
-        CHECK (dest->getIntAttribute ("newValue") == (isThere ? (int) ModDest::Count : 0));
+        for (const auto* attribute : { "newValue", "loaded" }) CHECK (dest->getIntAttribute (attribute) == (isThere ? (int) ModDest::Count : 0));
         CHECK (! isThere || juce::exactlyEqual (param->getDoubleAttribute ("value"), 50.0));
         return isThere;
     };
     for (int round = 0; round < 2; ++round)
     {
         other.getPresets().loadFactoryPreset (9);
-        other.setStateInformation (session.getData(), (int) session.getSize());
+        open (other, session);
         CHECK (differences (synth, other) == 0);
-        other.getStateInformation (session);
+        session = saved (other);
         CHECK (isStillThere());
     }
     other.setValue (unknown, (float) ModDest::VolumeA); // somebody makes another choice
-    other.getStateInformation (session);
+    session = saved (other);
     CHECK (! read()->getChildByName ("MigueloSynth")->getChildByAttribute ("id", id)->hasAttribute ("newValue"));
     other.setValue (unknown, (float) ModDest::None);
     other.getPresets().loadFactoryPreset (9);
-    other.getStateInformation (session);
+    session = saved (other);
     CHECK (! isStillThere());
 }
 

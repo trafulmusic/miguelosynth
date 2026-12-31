@@ -516,16 +516,14 @@ void MigueloProcessor::update()
 
 //==============================================================================
 // A song may go through version 1.0 and come back. That one takes a destination it does not have for its last one, the reverb. And what it
-// does not know in the values it writes again as it was, even next to another sound. So these values say whose they are.
+// does not know in the values it writes again as it was, even next to another sound. So these values say whose they are, and how they
+// were when that sound was loaded.
 // This version may find a destination of a later one in its turn: here it is none, and it stays in the song as long as the sound does.
 namespace
 {
-juce::String nameOf (const juce::ValueTree& preset)
-{
-    return preset["bank"].toString() + "/" + preset["slot"].toString() + "/" + preset["name"].toString();
-}
-
 int indexOf (const juce::ValueTree& param) { return findParam (param["id"].toString().toStdString()); }
+
+bool isNew (int param, float value) { return param >= kNumFirstParams || (paramInfo (param).firstChoices > 0 && value >= (float) paramInfo (param).firstChoices); }
 
 bool isOfLaterVersion (const juce::ValueTree& param)
 {
@@ -533,18 +531,54 @@ bool isOfLaterVersion (const juce::ValueTree& param)
     return i < 0 || ((int) param["value"] == 0 && ! ((float) param["newValue"] <= paramInfo (i).max));
 }
 
+PresetInfo currentOf (const juce::ValueTree& values)
+{
+    PresetInfo current;
+    for (const auto& param : values)
+        if (const int i = indexOf (param); i >= 0) current.values[(size_t) i] = param["value"];
+    return current;
+}
+
+/** The sound as it was loaded, which the preset only tells if somebody has changed the values since. */
+PresetInfo originalOf (const juce::ValueTree& values, const juce::ValueTree& preset)
+{
+    PresetInfo original;
+    return PresetLibrary::fromJson (juce::JSON::parse (preset["original"].toString()), original) ? original : currentOf (values);
+}
+
+/** Names do not say enough: all random sounds have the same one, and people's own presets often that of the factory's they come from.
+    So the lists and switches count, too, which are the same numbers in every version. */
+juce::String nameOf (const juce::ValueTree& preset, bool isFactory, const PresetInfo& sound)
+{
+    juce::String choices;
+    for (int i = 0; i < kNumFirstParams; ++i)
+        if (const float value = sound.values[(size_t) i]; paramInfo (i).inPreset && paramInfo (i).type != ParamType::Float)
+            choices << (isNew (i, value) ? 0 : juce::roundToInt (value)) << ' ';
+    return (isFactory ? "factory/" : "own/") + preset["bank"].toString() + "/" + preset["slot"].toString() + "/" + preset["name"].toString()
+         + "/" + juce::String::toHexString (choices.hashCode64());
+}
+
 juce::ValueTree forAnyVersion (juce::ValueTree values, const juce::ValueTree& preset)
 {
-    const bool areOfAnother = values["newValuesOf"].toString() != nameOf (preset);
-    values.setProperty ("newValuesOf", nameOf (preset), nullptr);
+    const auto original = originalOf (values, preset);
+    const auto name = nameOf (preset, preset["factory"], original);
+    const bool areOfAnother = values["newValuesOf"].toString() != name;
+    values.setProperty ("newValuesOf", name, nullptr);
+    values.setProperty ("newValuesSaved", nameOf (preset, false, currentOf (values)), nullptr); // so it is called when somebody saves it there
     for (int c = values.getNumChildren(); --c >= 0;)
     {
         auto param = values.getChild (c);
         const int i = indexOf (param);
         if (isOfLaterVersion (param) && ! areOfAnother) continue;
         param.removeProperty ("newValue", nullptr);
-        if (i < 0) values.removeChild (c, nullptr);
-        else if (paramInfo (i).firstChoices > 0 && (int) param["value"] >= paramInfo (i).firstChoices)
+        param.removeProperty ("loaded", nullptr);
+        if (i < 0)
+        {
+            values.removeChild (c, nullptr);
+            continue;
+        }
+        if (isNew (i, original.values[(size_t) i])) param.setProperty ("loaded", original.values[(size_t) i], nullptr);
+        if (i < kNumFirstParams && isNew (i, param["value"]))
         {
             param.setProperty ("newValue", param["value"], nullptr);
             param.setProperty ("value", 0.0f, nullptr);
@@ -553,18 +587,27 @@ juce::ValueTree forAnyVersion (juce::ValueTree values, const juce::ValueTree& pr
     return values;
 }
 
-juce::ValueTree fromAnyVersion (juce::ValueTree values, const juce::ValueTree& preset, int version)
+/** Puts what is new back into the values and, for Revert, into the preset. */
+juce::ValueTree fromAnyVersion (juce::ValueTree values, juce::ValueTree preset, int version)
 {
-    const bool areOfAnother = version < 2 && values["newValuesOf"].toString() != nameOf (preset);
+    auto original = originalOf (values, preset);
+    const auto name = nameOf (preset, preset["factory"], original);
+    const auto isName = [&] (const char* property) { return values[property].toString() == name; };
+    const bool wasInVersion1 = version < 2, areOfAnother = wasInVersion1 && ! isName ("newValuesOf") && ! isName ("newValuesSaved");
     for (int c = values.getNumChildren(); --c >= 0;)
     {
         auto param = values.getChild (c);
+        const int i = indexOf (param);
         if (areOfAnother)
         {
-            if (indexOf (param) >= kNumFirstParams) values.removeChild (c, nullptr);
+            if (i >= kNumFirstParams) values.removeChild (c, nullptr);
+            continue;
         }
-        else if (param.hasProperty ("newValue") && (int) param["value"] == 0 && ! isOfLaterVersion (param)) param.setProperty ("value", param["newValue"], nullptr);
+        if (param.hasProperty ("newValue") && (int) param["value"] == 0 && ! isOfLaterVersion (param)) param.setProperty ("value", param["newValue"], nullptr);
+        if (i >= 0 && param.hasProperty ("loaded") && (i >= kNumFirstParams || original.values[(size_t) i] < 0.5f)) original.values[(size_t) i] = param["loaded"];
     }
+    if (wasInVersion1 && ! areOfAnother && original.values != currentOf (values).values) // somebody has changed it
+        preset.setProperty ("original", PresetLibrary::toText (PresetLibrary::toJson (original), true), nullptr);
     return values;
 }
 } // namespace
