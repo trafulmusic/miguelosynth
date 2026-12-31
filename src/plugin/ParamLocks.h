@@ -18,7 +18,8 @@ class ParamLocks
 public:
     bool isLocked (int param) const noexcept { return locked[(size_t) param].load (std::memory_order_relaxed); }
     int count() const noexcept;
-    /** What is not part of a preset stays as it is anyway, and has no lock. */
+    /** A time that can follow the tempo is locked together with its Sync switch, for that decides which of its two values counts.
+        What is not part of a preset stays as it is anyway, and has no lock. */
     void set (int param, bool shouldBeLocked) noexcept;
     void clear() noexcept;
 

@@ -19,15 +19,17 @@ void randomiseEverything (MigueloProcessor& p, Rng& rng)
     for (int i = 0; i < kNumParams; ++i) p.getParam (i).setValueNotifyingHost (rng.next01());
 }
 
-/** How many parameters are not exactly alike. */
+/** How many parameters are not exactly alike. The first steps of the compressor's ratio, whose knob law is very bent, are too small for a
+    float: many positions are the same value there. */
 int differences (MigueloProcessor& a, MigueloProcessor& b)
 {
     int count = 0;
     for (int i = 0; i < kNumParams; ++i)
-        if (! juce::exactlyEqual (a.getParam (i).getValue(), b.getParam (i).getValue()) || ! juce::exactlyEqual (a.getValue (i), b.getValue (i)))
-        {
-            if (++count == 1) INFO ("%s: %.9g, %.9g", paramInfo (i).name.c_str(), a.getValue (i), b.getValue (i));
-        }
+    {
+        const bool isSame = juce::exactlyEqual (a.getValue (i), b.getValue (i))
+                         && (juce::exactlyEqual (a.getParam (i).getValue(), b.getParam (i).getValue()) || i == compParam (CmpRatio));
+        if (! isSame && ++count == 1) INFO ("%s: %.9g, %.9g", paramInfo (i).name.c_str(), a.getValue (i), b.getValue (i));
+    }
     return count;
 }
 } // namespace
@@ -63,6 +65,27 @@ TEST_CASE ("plugin: the host sees every parameter of the table, with the same te
         check (param.getText (param.getValue(), 128).length() <= 14, "long text");
     }
     CHECK (names.size() == kNumParams); // no two alike
+}
+
+TEST_CASE ("plugin: automation of version 1.0 means the same to the last bit")
+{
+    MigueloProcessor p;
+    int different = 0;
+    for (int i = 0; i < 253; ++i)
+    {
+        const auto& info = paramInfo (i);
+        if (info.type == ParamType::Float) continue; // see "params: what version 1.1 added..."
+        const bool hasGrown = info.firstChoices > 0;
+        const float steps = hasGrown ? (float) (info.firstChoices - 1) : info.max - info.min;
+        for (int k = 0; k <= 1024; ++k)
+        {
+            const float n = (float) k / 1024.0f;
+            if (hasGrown && juce::exactlyEqual (n * steps - std::floor (n * steps), 0.5f)) continue; // here are the new entries
+            const float expected = hasGrown ? std::round (n * steps) : normalisedToValue (info, std::round (n * steps) / steps);
+            if (! juce::exactlyEqual (p.getParam (i).convertFrom0to1 (n), expected) && ++different == 1) INFO ("%s at %d/1024", info.name.c_str(), k);
+        }
+    }
+    CHECK (different == 0);
 }
 
 TEST_CASE ("plugin: automation of a list that has grown means the same in every format")
@@ -113,6 +136,54 @@ TEST_CASE ("plugin: locks are kept as text")
     CHECK (b.count() == 0 && b.toText().isEmpty());
 }
 
+TEST_CASE ("plugin: a time is locked together with its Sync switch, or a preset could put the other one in its place")
+{
+    for (const auto& t : kSyncedTimes)
+        for (const int touched : { t.free, t.synced })
+        {
+            ParamLocks locks;
+            locks.set (touched, true);
+            CHECK (locks.count() == 3 && locks.isLocked (t.free) && locks.isLocked (t.synced) && locks.isLocked (t.sync));
+            locks.set (touched, false);
+            CHECK (locks.count() == 0);
+        }
+
+    // Both sides of the delay have the same switch: it stays locked as long as one of them needs it
+    const int sync = delayParam (DlySync);
+    ParamLocks locks;
+    locks.set (delayParam (DlyMsL), true);
+    locks.set (delayParam (DlyDivR), true);
+    CHECK (locks.count() == 5);
+    locks.set (delayParam (DlyDivL), false);
+    CHECK (locks.count() == 3 && locks.isLocked (delayParam (DlyMsR)) && locks.isLocked (sync));
+    locks.set (sync, false); // without it the time would not hold
+    CHECK (locks.count() == 0);
+    locks.set (sync, true); // but it can be alone
+    CHECK (locks.count() == 1);
+}
+
+TEST_CASE ("plugin: the host hears of what a song has to remember besides the parameters")
+{
+    struct Host final : juce::AudioProcessorListener
+    {
+        int notices = 0;
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override { notices += d.nonParameterStateChanged ? 1 : 0; }
+    } host;
+    MigueloProcessor synth;
+    synth.addListener (&host);
+    synth.getPresets().setLocked ({ oscParam (0, OscVolume), oscParam (0, OscPan) }, true);
+    CHECK (host.notices == 1);
+    synth.setExportUltra (false);
+    synth.setExportUltra (false);
+    CHECK (host.notices == 2);
+    juce::MemoryBlock state;
+    synth.getStateInformation (state);
+    synth.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (host.notices == 2); // it knows
+    synth.removeListener (&host);
+}
+
 TEST_CASE ("plugin: a session comes back exactly, also in another instance")
 {
     MigueloProcessor a, b;
@@ -142,7 +213,7 @@ TEST_CASE ("plugin: a session comes back exactly, also in another instance")
     CHECK (! b.getUndoManager().canUndo()); // opening a session is not something to undo
 }
 
-TEST_CASE ("plugin: a session of version 1.0 sounds as it did, in an export as well")
+TEST_CASE ("plugin: a session of version 1.0 sounds as it did")
 {
     constexpr int kOldParams = 253;
     MigueloProcessor a, b;
@@ -163,11 +234,30 @@ TEST_CASE ("plugin: a session of version 1.0 sounds as it did, in an export as w
     int different = 0;
     for (int i = 0; i < kNumParams; ++i)
     {
-        const float expected = i < kOldParams ? a.getValue (i) : i == kExportUltraParam ? 0.0f : paramInfo (i).def;
+        const float expected = i < kOldParams ? a.getValue (i) : paramInfo (i).def;
         if (! juce::exactlyEqual (b.getValue (i), expected)) ++different;
     }
     CHECK (different == 0);
-    CHECK (MigueloProcessor().getValue (kExportUltraParam) >= 0.5f); // a new instance has it on
+}
+
+TEST_CASE ("plugin: whether exports are in Ultra quality belongs to the song, and version 1.0 did not do so")
+{
+    MigueloProcessor synth, other;
+    CHECK (synth.isExportUltra());
+    juce::MemoryBlock state;
+    for (const bool on : { false, true })
+    {
+        synth.setExportUltra (on);
+        synth.getStateInformation (state);
+        other.setExportUltra (! on);
+        other.setStateInformation (state.getData(), (int) state.getSize());
+        CHECK (other.isExportUltra() == on);
+    }
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    xml->removeAttribute ("exportUltra");
+    juce::AudioProcessor::copyXmlToBinary (*xml, state);
+    other.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (! other.isExportUltra());
 }
 
 TEST_CASE ("plugin: a host that writes 1.234,5 changes neither sessions nor presets")

@@ -2,6 +2,9 @@
 
 #include "ParamLocks.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace miguelo
 {
 
@@ -14,7 +17,17 @@ int ParamLocks::count() const noexcept
 
 void ParamLocks::set (int param, bool shouldBeLocked) noexcept
 {
-    locked[(size_t) param].store (shouldBeLocked && paramInfo (param).inPreset, std::memory_order_relaxed);
+    auto put = [this, shouldBeLocked] (int p) { locked[(size_t) p].store (shouldBeLocked && paramInfo (p).inPreset, std::memory_order_relaxed); };
+    put (param);
+    for (const auto& t : kSyncedTimes)
+    {
+        if (param != t.free && param != t.synced && (param != t.sync || shouldBeLocked)) continue;
+        put (t.free);
+        put (t.synced);
+        // The other side of the delay may still need it
+        const bool isNeeded = std::any_of (std::begin (kSyncedTimes), std::end (kSyncedTimes), [&] (const SyncedTime& other) { return other.sync == t.sync && isLocked (other.free); });
+        if (shouldBeLocked || ! isNeeded) put (t.sync);
+    }
 }
 
 void ParamLocks::clear() noexcept

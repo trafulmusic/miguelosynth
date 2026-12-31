@@ -5,7 +5,7 @@
 // kept in a file and count for every instance and session.
 #pragma once
 
-#include "engine/Params.h"
+#include "ParamLocks.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -58,6 +58,8 @@ public:
     Moves getPendingMoves() const noexcept;
     void apply (const Moves&, float* values) const noexcept;
     void forgetPendingMoves() noexcept;
+    /** The same for another sound: it does not touch what is locked, so moves of that still count. */
+    void forgetPendingMoves (const ParamLocks&) noexcept;
 
     //==== Message thread
     /** Arms learning: the next CC received AND the next control touched become a pair, in either

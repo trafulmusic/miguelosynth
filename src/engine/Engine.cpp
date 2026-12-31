@@ -120,7 +120,7 @@ void Engine::setParams (const float* values, int samplesToNext)
     if (isFirst) numGliding = 0;
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump
     if (changed || patch.revision == 0) decodeParams();
-    const int quality = exporting && p[(size_t) kExportUltraParam] >= 0.5f ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
+    const int quality = alwaysUltra ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
     if (activeQuality != quality) applyQuality (quality);
 }
 

@@ -86,6 +86,8 @@ public:
     //==== bring back exactly what was there.
     const ParamLocks& getLocks() const noexcept      { return locks; }
     void setLocked (const std::vector<int>& params, bool shouldBeLocked);
+    std::function<void()> onLocksChanged;            // not when a session brings its own
+    bool doLocksChangeSound() const;                 // something that is locked is not as in the current preset
 
     //==== A/B compare
     void toggleAB();

@@ -25,6 +25,12 @@ float delayMs (float x)       { return 31.25f * std::pow (32.0f, x); }
 float delayLowCutHz (float x) { return 0.75f * 3.2328f * std::exp (9.0109f * x); }
 float delayHighCutHz (float x) { return 4.0f / 3.0f * 21120.0f * std::exp (-5.545f * x); }
 float compressorRatio (float x) { return 1.0f / (1.0f - 0.99f * x); }
+/** 480 Hz in the middle, and a factor of e^10 to either side. */
+float phaserHz (float x)
+{
+    constexpr float low = 480.0f / 22026.466f, high = 480.0f * 22026.466f;
+    return low * std::pow (high / low, x);
+}
 
 /** The two cutoff values of a file add up; the second one is taken to be in the middle. Key tracking counts from the note
     A-1 in a file and from C3 here, 51 semitones higher. */
@@ -369,7 +375,7 @@ void toParameters (const Patch& patch, float* values)
     set (distParam (miguelo::DistMix), percent (DistMix));
 
     set (phaserParam (PhsOn), isOn (PhaserOn));
-    set (phaserParam (PhsFreq), normalisedToValue (paramInfo (phaserParam (PhsFreq)), x (PhaserCenter)));
+    set (phaserParam (PhsFreq), phaserHz (x (PhaserCenter)));
     set (phaserParam (PhsSpread), percent (PhaserSpread));
     set (phaserParam (PhsOffset), bipolar (PhaserOffset));
     set (phaserParam (PhsWidth), percent (PhaserWidth));

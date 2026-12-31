@@ -53,6 +53,11 @@ public:
     /** Carries out what MIDI asked for on the audio thread. A timer calls this all the time. */
     void update();
 
+    /** Whether an export has Ultra quality, no matter which one is chosen for playing. Kept with the session. On in new instances,
+        but songs from before version 1.1 go on being exported as they were. */
+    bool isExportUltra() const noexcept { return exportUltra.load(); }
+    void setExportUltra (bool);
+
     /** Editor size (scale factor), kept with the session. 0 = never opened, the editor chooses. */
     std::atomic<float> editorScale { 0.0f };
     /** The user chose that size, and the host did not allow it while the window was open. */
@@ -101,6 +106,7 @@ private:
     void readParameters() noexcept;
     void handleMidi (const juce::MidiMessage&);
     void putNextSound() noexcept;
+    void tellHostOfNewState();
     bool hasFixedPrograms() const;
     bool loadPendingProgram();
     static constexpr int kFactoryProgram = 0x10000; // added to the number of a program that is the factory's in any case
@@ -128,6 +134,7 @@ private:
     std::atomic<float> guiPitchBend { 0.0f }, guiModWheel { 0.0f };
     std::atomic<bool> guiPitchBendDirty { false }, guiModWheelDirty { false };
     std::atomic<bool> forgetHistory { false }; // a session was restored
+    std::atomic<bool> exportUltra { true };
     std::atomic<bool> resetPending { false };
     std::array<float, (size_t) kNumParams> beforeGesture {};
     juce::uint32 lastMidiMove = 0;

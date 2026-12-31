@@ -134,7 +134,7 @@ TEST_CASE ("import: what a file knows nothing about stays as in the Init patch")
         for (auto& x : p.raw) x = rng.next01();
         const Values v (p);
         for (int o = 0; o < kNumOscillators; ++o) CHECK (v[oscWidthParam (o)] == 0.0f);
-        for (const int i : { kArpSwingParam, kAmpLinkParam, kExportUltraParam }) CHECK (v[i] == init[(size_t) i]);
+        for (const int i : { kArpSwingParam, kAmpLinkParam }) CHECK (v[i] == init[(size_t) i]);
     }
 }
 

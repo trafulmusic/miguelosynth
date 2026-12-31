@@ -10,6 +10,7 @@ JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Weverything", "-Wshadow")
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 
 #include <atomic>
+#include <numeric>
 #include <set>
 #include <thread>
 
@@ -377,6 +378,16 @@ TEST_CASE ("presets: locked parameters keep their value whatever sound comes")
     CHECK (synth.getUndoManager().redo());
     CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
 
+    // Whether it is still the preset is worked out anew
+    synth.setValue (volume, 77.0f);
+    m.load (indexOf (m, "One")); // 77 stays
+    m.setLocked ({ volume }, false);
+    CHECK (synth.getUndoManager().undo() && synth.getUndoManager().redo());
+    m.update();
+    CHECK_NEAR (synth.getValue (volume), 77.0f, 1.0e-3f);
+    CHECK (m.isModified());
+    m.setLocked ({ volume }, true);
+
     // The preset itself is as it was: without the lock it counts as changed, and Revert brings all of it
     synth.setValue (volume, 60.0f);
     m.load (indexOf (m, "One"));
@@ -394,6 +405,55 @@ TEST_CASE ("presets: locked parameters keep their value whatever sound comes")
     m.load (indexOf (m, "One"));
     CHECK (m.saveUserPreset ("Two", "Bass", {}, {}, "Set", false).wasOk());
     CHECK_NEAR (m.getPreset (indexOf (m, "Two")).values[(size_t) volume], 45.0f, 1.0e-3f);
+}
+
+TEST_CASE ("presets: a locked parameter that keeps its value does not get into the automation of the host")
+{
+    struct Host final : juce::AudioProcessorListener
+    {
+        std::array<int, (size_t) kNumParams> moves {};
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float) override { ++moves[(size_t) index]; }
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+    } host;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    std::vector<int> all;
+    for (int i = 0; i < kNumParams; ++i)
+        if (paramInfo (i).inPreset) all.push_back (i);
+    Rng rng;
+    for (int round = 0; round < 20; ++round)
+    {
+        for (const int i : all) synth.getParam (i).setValueNotifyingHost (rng.next01());
+        m.setLocked (all, true);
+        synth.addListener (&host);
+        m.loadFactoryPreset (round);
+        synth.removeListener (&host);
+        m.setLocked (all, false);
+    }
+    CHECK (std::accumulate (host.moves.begin(), host.moves.end(), 0) == 0);
+}
+
+TEST_CASE ("presets: a controller moves what is locked, also right before a program change")
+{
+    const int main = mixerParam (MixMain); // controller 7
+    for (const bool isExport : { false, true })
+        for (const bool isLocked : { false, true })
+        {
+            MigueloProcessor synth;
+            synth.prepareToPlay (48000.0, 512);
+            synth.setNonRealtime (isExport);
+            synth.setValue (main, 70.0f);
+            synth.getPresets().setLocked ({ main }, isLocked);
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 7, 10), 0);
+            midi.addEvent (juce::MidiMessage::programChange (1, 3), 0);
+            synth.processBlock (audio, midi);
+            synth.update();
+            const float moved = normalisedToValue (paramInfo (main), 10.0f / 127.0f), preset = PresetLibrary::getFactoryPresets()[3].values[(size_t) main];
+            CHECK (synth.getPresets().getCurrent().name == PresetLibrary::getFactoryPresets()[3].name);
+            CHECK_NEAR (synth.getValue (main), isLocked ? moved : preset, 1.0e-3f);
+        }
 }
 
 TEST_CASE ("presets: a session remembers the locks, and what the preset was like without them")
@@ -561,7 +621,7 @@ TEST_CASE ("presets: an export is in Ultra quality without touching the paramete
         synth.setValue (oscParam (0, OscRetrig), 1.0f);
         synth.setValue (filterParam (0, FltDrive), 80.0f);
         synth.setValue (globalParam (GloQuality), (float) quality);
-        synth.setValue (kExportUltraParam, always);
+        synth.setExportUltra (always);
         synth.setNonRealtime (isExport);
         synth.prepareToPlay (48000.0, 512);
         juce::AudioBuffer<float> audio (2, 512);
@@ -1053,7 +1113,7 @@ TEST_CASE ("presets: Randomise makes sound, at a sensible level")
         const auto values = randomPatch (rng);
         thinking += juce::Time::getMillisecondCounterHiRes() - start;
         for (int i = 0; i < kNumParams; ++i)
-            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (valueToHost (paramInfo (i), values[(size_t) i]));
+            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (synth.getParam (i).convertTo0to1 (values[(size_t) i]));
         synth.reset();
         float peak = 0.0f;
         for (int block = 0; block < 100; ++block) // more than a second

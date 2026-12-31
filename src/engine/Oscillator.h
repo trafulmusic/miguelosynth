@@ -56,6 +56,9 @@ public:
         calls return at once; several threads may call it at the same time. */
     static void initialiseTables();
 
+    /** The part of its period that a pulse is low, 0..1, with a width of -1..1. 0 for all other waves: they have no width. */
+    static float lowPart (Wave, float width);
+
     /** Note on. retrigger: every voice starts at startPhase (cycles, 0..1). Otherwise each voice
         starts at its own random phase drawn from rng. The next process() snaps to its values. */
     void start (bool retrigger, float startPhase, Rng& rng);

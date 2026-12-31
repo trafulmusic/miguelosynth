@@ -116,7 +116,7 @@ const Choices& destNames()
                              "Mix A", "Mix B", "Mix AB",
                              "LFO 1 Rate", "LFO 1 Gain", "LFO 2 Rate", "LFO 2 Gain",
                              "Distort Amount", "Phaser Freq", "Delay Mix", "Reverb Mix",
-                             "Width A", "Width B", "Width AB" };
+                             "Pulse Width A", "Pulse Width B", "Pulse Width AB" };
     return c;
 }
 /** Names of count divisions; index turns a choice into its place in kTempoDivisions. */
@@ -360,9 +360,6 @@ std::vector<ParamInfo> buildTable()
         b.bipolar (std::string (oscIds[o]) + "_width", std::string (oscNames[o]) + " Pulse Width", "Width");
     b.percent ("arp_swing", "Arp Swing", "Swing", 0.0f);
     b.toggle  ("amp_link", "Amp Env Link", "Link", false);
-    auto& exportUltra = b.toggle ("export_ultra", "Ultra When Exporting", "Ultra When Exporting", true);
-    exportUltra.inPreset = false;
-    exportUltra.automatable = false;
 
     return std::move (b.table);
 }
@@ -433,8 +430,8 @@ const std::vector<ParamSection>& paramSections()
         for (int o = 0; o < kNumOscillators; ++o) add ("Osc " + part[o / 2] + std::to_string (o % 2 + 1), oscParam (o, 0), kOscStride, { oscWidthParam (o) });
         for (int f = 0; f < kNumParts; ++f)       add ("Filter " + part[f], filterParam (f, 0), kFltStride);
         add ("Filter Ctrl", kFcBase, kFcStride);
-        add ("Amp Env A", ampEnvParam (0, 0), kAmpStride);
-        add ("Amp Env B", ampEnvParam (1, 0), kAmpStride, { kAmpLinkParam }); // this one is what the link changes
+        for (int p = 0; p < kNumParts; ++p)       add ("Amp Env " + part[p], ampEnvParam (p, 0), kAmpStride);
+        add ("Amp Env Link", kAmpLinkParam, 1);
         for (int e = 0; e < 2; ++e) add ("Mod Env " + std::to_string (e + 1), modEnvParam (e, 0), kMenvStride);
         for (int l = 0; l < 2; ++l) add ("LFO " + std::to_string (l + 1), lfoParam (l, 0), kLfoStride);
         add ("Mod Matrix", kMiscBase, kNumMiscSlots * kMiscStride);
@@ -453,11 +450,17 @@ const std::vector<ParamSection>& paramSections()
     return sections;
 }
 
-const ParamSection* findSection (int param)
+ParamSection sectionOf (int param, bool ampsAreLinked)
 {
+    if (ampsAreLinked && (param == kAmpLinkParam || (param >= kAmpBase && param < kAmpBase + kNumParts * kAmpStride)))
+    {
+        ParamSection both { "Amp Env A+B", { kAmpLinkParam } };
+        for (int i = 0; i < kAmpStride; ++i) both.params.push_back (ampEnvParam (0, i));
+        return both;
+    }
     for (const auto& s : paramSections())
-        if (std::find (s.params.begin(), s.params.end(), param) != s.params.end()) return &s;
-    return nullptr;
+        if (std::find (s.params.begin(), s.params.end(), param) != s.params.end()) return s;
+    return {};
 }
 
 //==============================================================================
@@ -519,10 +522,12 @@ float hostToValue (const ParamInfo& p, float position)
 {
     if (p.firstChoices == 0) return normalisedToValue (p, position);
 
+    // Wide enough for a position with 14 bits or four decimals, and too narrow for a controller with its 7 or 8 bits to hit it by accident
+    constexpr float tolerance = 1.0f / 512.0f;
     const float last = (float) p.firstChoices - 1.0f; // of the first version
     const float x = std::isfinite (position) ? std::clamp (position, 0.0f, 1.0f) * last : 0.0f, below = std::floor (x);
     const float added = last + 1.0f + below;
-    return std::fabs (x - below - 0.5f) < 0.125f && added <= p.max ? added : std::round (x);
+    return std::fabs (x - below - 0.5f) < tolerance && added <= p.max ? added : std::round (x);
 }
 
 float valueToHost (const ParamInfo& p, float value)

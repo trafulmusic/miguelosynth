@@ -586,33 +586,28 @@ TEST_CASE ("engine: the same sound at every sample rate and quality")
     }
 }
 
-TEST_CASE ("engine: an export has the best quality, unless the user wants it to sound as before")
+TEST_CASE ("engine: an export has the best quality whatever the patch says")
 {
     enum { Live, Export, LateExport };
-    auto play = [] (int how, Quality quality, bool always)
+    auto play = [] (int how, Quality quality)
     {
         Rig s;
         s[oscParam (0, OscRetrig)] = 1.0f;
         s[filterParam (0, FltType)] = (float) FilterType::LowPass;
         s[filterParam (0, FltDrive)] = 80.0f;
         s[globalParam (GloQuality)] = (float) quality;
-        s[kExportUltraParam] = always ? 1.0f : 0.0f;
-        s.e->setExporting (how == Export);
+        s.e->forceUltra (how == Export);
         s.e->setParams (s.v.data());
         s.e->prepare (s.rate, 512);
-        if (how == LateExport) s.e->setExporting (true); // the host says so only when it is about to start
+        if (how == LateExport) s.e->forceUltra (true); // the host says so only when it is about to start
         s.on (81);
         s.play (0.1);
         return s.l;
     };
-    const auto eco = play (Live, Quality::Eco, true), ultra = play (Live, Quality::Ultra, true);
-    CHECK (eco != ultra);
+    const auto ultra = play (Live, Quality::Ultra);
+    CHECK (play (Live, Quality::Eco) != ultra);
     for (const int how : { Export, LateExport })
-    {
-        CHECK (play (how, Quality::Eco, true) == ultra);
-        CHECK (play (how, Quality::Eco, false) == eco);
-        CHECK (play (how, Quality::Ultra, false) == ultra);
-    }
+        for (const auto quality : { Quality::Eco, Quality::Ultra }) CHECK (play (how, quality) == ultra);
 
     // At a rate where all qualities are the same, nothing happens to a note that sounds
     Rig s;
@@ -621,7 +616,7 @@ TEST_CASE ("engine: an export has the best quality, unless the user wants it to 
     s.e->prepare (s.rate, 512);
     s.on (60);
     s.play (0.05);
-    s.e->setExporting (true);
+    s.e->forceUltra (true);
     s.play (0.05);
     CHECK (s.e->telemetry().activeNotes.load() == 1);
 }

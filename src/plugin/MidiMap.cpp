@@ -9,22 +9,9 @@ namespace miguelo
 {
 namespace
 {
-struct Twins { int free, synced, sync; bool opposed; };
-
-/** Arpeggiator: controllers go from slow to fast, as in the list of note lengths, though the time in milliseconds grows. */
-constexpr Twins kTwins[]
-{
-    { lfoParam (0, LfoRate), lfoParam (0, LfoDivision), lfoParam (0, LfoSync), false },
-    { lfoParam (1, LfoRate), lfoParam (1, LfoDivision), lfoParam (1, LfoSync), false },
-    { phaserParam (PhsRate), phaserParam (PhsDivision), phaserParam (PhsSync), false },
-    { delayParam (DlyMsL),   delayParam (DlyDivL),      delayParam (DlySync),  false },
-    { delayParam (DlyMsR),   delayParam (DlyDivR),      delayParam (DlySync),  false },
-    { arpParam (ArpTimeMs),  arpParam (ArpDivision),    arpParam (ArpSync),    true }
-};
-
 int representative (int param)
 {
-    for (const auto& t : kTwins)
+    for (const auto& t : kSyncedTimes)
         if (param == t.synced) return t.free;
     return param;
 }
@@ -49,11 +36,12 @@ Target findTarget (const MidiAssignment& assignment, int cc, int value, const Is
 
     const auto& info = paramInfo (target.param);
     if (cc == info.defaultCC) target.position = info.controllerStart + (1.0f - info.controllerStart) * target.position;
-    for (const auto& t : kTwins)
+    for (const auto& t : kSyncedTimes)
         if (target.param == t.free)
         {
             if (isOn (t.sync)) target.param = t.synced;
-            else if (t.opposed) target.position = 1.0f - target.position;
+            // Controllers go from slow to fast, as in the list of note lengths, though this time in milliseconds grows
+            else if (t.free == arpParam (ArpTimeMs)) target.position = 1.0f - target.position;
             break;
         }
     return target;
@@ -181,6 +169,12 @@ void MidiMap::apply (const Moves& moves, float* values) const noexcept
 void MidiMap::forgetPendingMoves() noexcept
 {
     for (auto& p : pending) p.store (-1, std::memory_order_release);
+}
+
+void MidiMap::forgetPendingMoves (const ParamLocks& locks) noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (const int param = assignment->getParam (cc); param < 0 || ! locks.isLocked (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
 void MidiMap::startLearning()

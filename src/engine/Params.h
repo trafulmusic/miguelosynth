@@ -66,9 +66,8 @@ constexpr int kGlobalBase  = kMixerBase   + kMixStride;
 constexpr int kWidthBase        = kGlobalBase    + kGloStride;     // one per oscillator
 constexpr int kArpSwingParam    = kWidthBase     + kNumOscillators;
 constexpr int kAmpLinkParam     = kArpSwingParam + 1;
-constexpr int kExportUltraParam = kAmpLinkParam  + 1;
 
-constexpr int kNumParams   = kExportUltraParam + 1;
+constexpr int kNumParams   = kAmpLinkParam + 1;
 
 constexpr int oscParam (int osc, int p)      { return kOscBase + osc * kOscStride + p; }     // osc: 0 A1, 1 A2, 2 B1, 3 B2
 constexpr int filterParam (int part, int p)  { return kFltBase + part * kFltStride + p; }    // part: 0 A, 1 B
@@ -89,6 +88,18 @@ constexpr int compParam (int p)              { return kCompBase + p; }
 constexpr int mixerParam (int p)             { return kMixerBase + p; }
 constexpr int globalParam (int p)            { return kGlobalBase + p; }
 constexpr int oscWidthParam (int osc)        { return kWidthBase + osc; }
+
+/** A speed or a time is two parameters: one in Hz or ms, and a note length that takes its place while Sync is on. */
+struct SyncedTime { int free, synced, sync; };
+constexpr SyncedTime kSyncedTimes[]
+{
+    { lfoParam (0, LfoRate), lfoParam (0, LfoDivision), lfoParam (0, LfoSync) },
+    { lfoParam (1, LfoRate), lfoParam (1, LfoDivision), lfoParam (1, LfoSync) },
+    { phaserParam (PhsRate), phaserParam (PhsDivision), phaserParam (PhsSync) },
+    { delayParam (DlyMsL),   delayParam (DlyDivL),      delayParam (DlySync)  },
+    { delayParam (DlyMsR),   delayParam (DlyDivR),      delayParam (DlySync)  },
+    { arpParam (ArpTimeMs),  arpParam (ArpDivision),    arpParam (ArpSync)    }
+};
 
 /** The parameter whose value counts for this one: while the amp envelopes are linked, part B plays that of part A. Its own settings stay
     as they are. */
@@ -159,8 +170,9 @@ struct ParamSection
 
 /** Every parameter of a preset is in exactly one of these. */
 const std::vector<ParamSection>& paramSections();
-/** The section of a parameter, or nullptr for those that are not part of a preset. */
-const ParamSection* findSection (int param);
+/** What a parameter shares its module on the screen with. While the amp envelopes are linked, there is one for both parts.
+    Empty for those that are not part of a preset. */
+ParamSection sectionOf (int param, bool ampsAreLinked);
 
 //==============================================================================
 // Main Volume is a fader: its gain is the square of its position, which is also what MIDI expects of CC 7.

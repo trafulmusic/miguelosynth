@@ -42,13 +42,8 @@ f32x4 detuneRatio (f32x4 x)
     return select (x < f32x4::zero(), one / up, up);
 }
 
-/** The part of its period that a pulse is low, as it is in the tables and with the width. 0 for other waves. */
+/** The part of its period that a pulse of the tables is low. 0 for other waves. */
 float storedLow (Wave wave) { return wave == Wave::Pulse ? 0.5f : wave == Wave::HalfPulse ? 0.25f : wave == Wave::QuarterPulse ? 0.125f : 0.0f; }
-float lowPart (Wave wave, float width)
-{
-    const float stored = storedLow (wave);
-    return stored > 0.0f ? std::clamp (stored * (1.0f + width), kNarrowest, 1.0f - kNarrowest) : 0.0f;
-}
 
 /** Cycles as a wrapping 32-bit phase. */
 uint32_t toPhase (float cycles) { return (uint32_t) (int64_t) ((double) cycles * 4294967296.0); }
@@ -195,6 +190,12 @@ void UnisonOscillator::initialiseTables()
 {
     static const WaveBank bank;
     sharedBank.store (&bank, std::memory_order_release);
+}
+
+float UnisonOscillator::lowPart (Wave wave, float width)
+{
+    const float stored = storedLow (wave);
+    return stored > 0.0f ? std::clamp (stored * (1.0f + width), kNarrowest, 1.0f - kNarrowest) : 0.0f;
 }
 
 void UnisonOscillator::start (bool retrigger, float startPhase, Rng& rng)

@@ -63,8 +63,8 @@ private:
         text, with their rounding, comes back as exactly the same number. */
     static float snap (const ParamInfo& p, float n)
     {
-        if (p.type != ParamType::Float) return valueToHost (p, hostToValue (p, n));
-        constexpr float steps = 1048576.0f;
+        if (p.firstChoices > 0) return valueToHost (p, hostToValue (p, n));
+        const float steps = p.type == ParamType::Float ? 1048576.0f : p.max - p.min;
         return std::round (juce::jlimit (0.0f, 1.0f, n) * steps) / steps;
     }
 
@@ -95,6 +95,7 @@ MigueloProcessor::MigueloProcessor (int factoryPreset)
         jassert (params[(size_t) i] != nullptr);
         params[(size_t) i]->addListener (this);
     }
+    presets.onLocksChanged = [this] { tellHostOfNewState(); };
     presets.loadFactoryPreset (factoryPreset);
     undoManager.clearUndoHistory();
     reportedLoads = presets.getLoadCount();
@@ -158,8 +159,21 @@ void MigueloProcessor::setValue (int index, float realValue)
 {
     auto& param = getParam (index);
     param.beginChangeGesture();
-    param.setValueNotifyingHost (valueToHost (paramInfo (index), realValue));
+    param.setValueNotifyingHost (param.convertTo0to1 (realValue));
     param.endChangeGesture();
+}
+
+void MigueloProcessor::setExportUltra (bool shouldBe)
+{
+    if (exportUltra.exchange (shouldBe) != shouldBe) tellHostOfNewState();
+}
+
+/** Something has changed that belongs to the song but is not a parameter: the host should save it, too. */
+void MigueloProcessor::tellHostOfNewState()
+{
+    // In an Audio Unit the message for this would also replace the name that the user gave the sound in the host
+    updateHostDisplay (wrapperType == wrapperType_AudioUnit ? ChangeDetails().withParameterInfoChanged (true)
+                                                            : ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void MigueloProcessor::setPitchBendFromGui (float bipolar)
@@ -177,7 +191,7 @@ void MigueloProcessor::setModWheelFromGui (float value01)
 //==============================================================================
 void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
 {
-    engine.setExporting (isNonRealtime());
+    engine.forceUltra (isNonRealtime() && isExportUltra());
     engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
     readParameters();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
@@ -235,7 +249,7 @@ const juce::String MigueloProcessor::getProgramName (int program)
 
 void MigueloProcessor::setCurrentProgram (int program)
 {
-    midiMap.forgetPendingMoves(); // what was moved before belongs to the sound before
+    midiMap.forgetPendingMoves (presets.getLocks()); // what was moved before belongs to the sound before
     wheelSinceProgram.store (-1.0f);
     pendingProgram.store (hasFixedPrograms() ? program + kFactoryProgram : program);
     if (! juce::MessageManager::existsAndIsCurrentThread()) // update() will do it
@@ -314,7 +328,7 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
             }
             else if (playsNextSound) return; // there is no such program, and the one before must still be loaded
         }
-        midiMap.forgetPendingMoves(); // those that come from now on are for the new sound
+        midiMap.forgetPendingMoves (presets.getLocks()); // those that come from now on are for the new sound
         wheelSinceProgram.store (-1.0f);
         pendingProgram.store (program);
     }
@@ -363,7 +377,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     readParameters();
     if (playsNextSound) putNextSound();
     midiMap.apply (moves, snapshot.data());
-    engine.setExporting (isNonRealtime()); // some hosts say so without starting anew
+    engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 
     Transport t;
@@ -447,6 +461,7 @@ void MigueloProcessor::getStateInformation (juce::MemoryBlock& dest)
     root.setProperty ("scale", editorScale.load(), nullptr);
     if (editorScaleRefused.load()) root.setProperty ("scaleRefused", true, nullptr);
     root.setProperty ("modWheel", getModWheel(), nullptr);
+    root.setProperty ("exportUltra", isExportUltra(), nullptr);
     root.appendChild (apvts.copyState(), nullptr);
     root.appendChild (presets.toState(), nullptr);
 
@@ -469,17 +484,12 @@ void MigueloProcessor::setStateInformation (const void* data, int size)
     editorScale.store (juce::jlimit (0.0f, 3.0f, (float) root.getProperty ("scale", 0.0f)));
     editorScaleRefused.store (root.getProperty ("scaleRefused", false));
     setModWheelFromGui (root.getProperty ("modWheel", 0.0f));
+    exportUltra.store (root.getProperty ("exportUltra", false));
 
     midiMap.forgetPendingMoves();
     pendingProgram.store (-1);
-    if (auto state = root.getChildWithName (apvts.state.getType()).createCopy(); state.isValid())
-    {
-        // What a session does not know gets its default, but a song that is older than this switch goes on being exported as it was
-        const juce::String& exportUltra = getParam (kExportUltraParam).getParameterID();
-        if (! state.getChildWithProperty ("id", exportUltra).isValid())
-            state.appendChild ({ "PARAM", { { "id", exportUltra }, { "value", 0.0f } } }, nullptr);
-        apvts.replaceState (state);
-    }
+    if (const auto state = root.getChildWithName (apvts.state.getType()); state.isValid())
+        apvts.replaceState (state.createCopy());
     presets.fromState (root.getChildWithName ("Preset"));
     if (wrapperType == wrapperType_AudioUnit) reportedLoads.store (presets.getLoadCount()); // the host knows the name, perhaps one that the user gave the sound there
     if (juce::MessageManager::existsAndIsCurrentThread()) undoManager.clearUndoHistory();
