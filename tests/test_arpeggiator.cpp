@@ -599,6 +599,36 @@ TEST_CASE ("arp: swing with song loops, jumps and other divisions")
     d.run (30000);
     CHECK (d.times() == Times ({ 0, 9000, 18000, 24000, 42000, 48000, 66000, 72000, 81000, 84000, 93000, 96000 }));
     CHECK (d.legal);
+
+    // Whenever the division changes, the step under way keeps its length and the next one is on the new grid
+    auto place = [] (double line, double step) { return (line + (std::fmod (line, 2.0) < 1.0 ? 0.0 : 0.5)) * step; };
+    int cut = 0, astray = 0, steps = 0;
+    for (const auto& [from, to] : { std::pair (22, 25), std::pair (22, 19), std::pair (22, 24), std::pair (25, 22), std::pair (19, 22), std::pair (24, 22) })
+        for (int change = 24000; change < 48000; change += 370)
+        {
+            Rig c;
+            c.host = { 120.0, 0.0, true };
+            c.s.swing = 1.0f;
+            c.s.division = from;
+            c.press ({ 60 });
+            c.run (change);
+            c.s.division = to;
+            c.run (48000);
+            const double before = 24000.0 * kTempoDivisions[from].quarterNotes, after = 24000.0 * kTempoDivisions[to].quarterNotes;
+            double last = 0.0;
+            for (const auto time : c.times())
+            {
+                if (time < change) { last = (double) time; continue; }
+                double line = 0.0;
+                while (place (line, before) < last + 1.5) ++line; // where the step before was going to end
+                if (steps++ > 0 && last < change && (double) time < place (line, before) - 1.0) ++cut;
+                for (line = 0.0; place (line, after) < (double) time - 1.0;) ++line;
+                if (place (line, after) > (double) time + 1.0) ++astray;
+                last = 1.0e9;
+            }
+        }
+    INFO ("%d steps after a change of division: %d cut a step short, %d are beside the grid", steps, cut, astray);
+    CHECK (steps > 2000 && cut == 0 && astray == 0);
 }
 
 //==============================================================================

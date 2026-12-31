@@ -472,8 +472,14 @@ void MigueloProcessor::setStateInformation (const void* data, int size)
 
     midiMap.forgetPendingMoves();
     pendingProgram.store (-1);
-    if (const auto state = root.getChildWithName (apvts.state.getType()); state.isValid())
-        apvts.replaceState (state.createCopy());
+    if (auto state = root.getChildWithName (apvts.state.getType()).createCopy(); state.isValid())
+    {
+        // What a session does not know gets its default, but a song that is older than this switch goes on being exported as it was
+        const juce::String& exportUltra = getParam (kExportUltraParam).getParameterID();
+        if (! state.getChildWithProperty ("id", exportUltra).isValid())
+            state.appendChild ({ "PARAM", { { "id", exportUltra }, { "value", 0.0f } } }, nullptr);
+        apvts.replaceState (state);
+    }
     presets.fromState (root.getChildWithName ("Preset"));
     if (wrapperType == wrapperType_AudioUnit) reportedLoads.store (presets.getLoadCount()); // the host knows the name, perhaps one that the user gave the sound there
     if (juce::MessageManager::existsAndIsCurrentThread()) undoManager.clearUndoHistory();

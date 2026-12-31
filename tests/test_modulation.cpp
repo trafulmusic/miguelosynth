@@ -79,7 +79,7 @@ TEST_CASE ("modulation: how far an amount reaches")
     struct Depth { ModDest dest; double half, full; };
     const Depth depths[] { { ModDest::VolumeA, 0.5, 1.0 }, { ModDest::PanB, 1.0, 2.0 }, { ModDest::PitchA, 30.0, 120.0 }, { ModDest::PhaseB, 0.5, 1.0 },
                            { ModDest::DetuneA, 0.5, 1.0 }, { ModDest::CutoffB, 60.0, 120.0 }, { ModDest::ResoA, 0.4, 0.8 }, { ModDest::MixB, 0.35, 0.7 },
-                           { ModDest::Lfo1Rate, 0.5, 1.0 }, { ModDest::Lfo2Gain, 0.5, 1.0 }, { ModDest::DistAmount, 0.5, 1.0 }, { ModDest::PhaserFreq, 0.5, 1.0 },
+                           { ModDest::Lfo1Rate, 0.5, 1.0 }, { ModDest::Lfo2Rate, 0.5, 1.0 }, { ModDest::Lfo2Gain, 0.5, 1.0 }, { ModDest::DistAmount, 0.5, 1.0 }, { ModDest::PhaserFreq, 0.5, 1.0 },
                            { ModDest::WidthB, 1.0, 2.0 } };
     for (const auto& d : depths)
         for (const float sign : { 1.0f, -1.0f })

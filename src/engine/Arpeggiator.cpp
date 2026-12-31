@@ -214,12 +214,14 @@ Arpeggiator::NextStep Arpeggiator::findNextStep (const Clock& c, int pos) const
     if (! c.onGrid) return { isDue ? 0.0 : toEnd, ! length.isSecond };
 
     const double now = c.position (pos), grid = c.nextStep.straight, swing = c.nextStep.swing;
-    double end; // of the current step, in straight time
+    double line = 0.0;
     if (length.synced) // back to its own grid after a late start or a jump
-        end = std::ceil (c.straightSteps (length, pos) + 1.0 - progress - (1.0 - kMinStepProgress)) * length.straight;
-    else
-        end = toStraight ((now + toEnd * c.quartersPerSample) / grid, swing) * grid;
-    const double line = std::ceil (end / grid - 1.0e-6);
+        line = std::ceil (c.straightSteps (length, pos) + 1.0 - progress - (1.0 - kMinStepProgress));
+    if (! length.synced || length.straight != grid) // on to the first line of another one
+    {
+        const double end = length.synced ? toSwung (line, length.swing) * length.straight : now + toEnd * c.quartersPerSample;
+        line = std::ceil (toStraight (end / grid, swing) - 1.0e-6);
+    }
     return { isDue ? 0.0 : (toSwung (line, swing) * grid - now) / c.quartersPerSample, isOdd (line) };
 }
 

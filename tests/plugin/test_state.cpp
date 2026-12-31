@@ -142,6 +142,34 @@ TEST_CASE ("plugin: a session comes back exactly, also in another instance")
     CHECK (! b.getUndoManager().canUndo()); // opening a session is not something to undo
 }
 
+TEST_CASE ("plugin: a session of version 1.0 sounds as it did, in an export as well")
+{
+    constexpr int kOldParams = 253;
+    MigueloProcessor a, b;
+    Rng rng;
+    randomiseEverything (a, rng);
+    randomiseEverything (b, rng);
+    juce::MemoryBlock state;
+    a.getStateInformation (state);
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    auto* values = xml->getChildByName ("MigueloSynth");
+    REQUIRE (values != nullptr && values->getNumChildElements() == kNumParams);
+    for (int i = kOldParams; i < kNumParams; ++i)
+        values->removeChildElement (values->getChildByAttribute ("id", paramInfo (i).id), true);
+    CHECK (values->getNumChildElements() == kOldParams);
+    juce::AudioProcessor::copyXmlToBinary (*xml, state);
+    b.setStateInformation (state.getData(), (int) state.getSize());
+
+    int different = 0;
+    for (int i = 0; i < kNumParams; ++i)
+    {
+        const float expected = i < kOldParams ? a.getValue (i) : i == kExportUltraParam ? 0.0f : paramInfo (i).def;
+        if (! juce::exactlyEqual (b.getValue (i), expected)) ++different;
+    }
+    CHECK (different == 0);
+    CHECK (MigueloProcessor().getValue (kExportUltraParam) >= 0.5f); // a new instance has it on
+}
+
 TEST_CASE ("plugin: a host that writes 1.234,5 changes neither sessions nor presets")
 {
     struct Commas final : std::numpunct<char>

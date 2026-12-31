@@ -613,6 +613,17 @@ TEST_CASE ("engine: an export has the best quality, unless the user wants it to 
         CHECK (play (how, Quality::Eco, false) == eco);
         CHECK (play (how, Quality::Ultra, false) == ultra);
     }
+
+    // At a rate where all qualities are the same, nothing happens to a note that sounds
+    Rig s;
+    s.rate = 192000.0;
+    s.e->setParams (s.v.data());
+    s.e->prepare (s.rate, 512);
+    s.on (60);
+    s.play (0.05);
+    s.e->setExporting (true);
+    s.play (0.05);
+    CHECK (s.e->telemetry().activeNotes.load() == 1);
 }
 
 TEST_CASE ("engine: tells how long the sound lasts")

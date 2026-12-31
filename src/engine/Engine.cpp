@@ -193,11 +193,13 @@ void Engine::decodeParams()
 
 void Engine::applyQuality (int quality)
 {
-    activeQuality = quality;
-    const int wanted = 1 << std::clamp (activeQuality, 0, 2);
+    const bool prepared = std::exchange (activeQuality, quality) >= 0;
+    const int wanted = 1 << std::clamp (quality, 0, 2);
     // At high host rates the voices already have all the headroom they need
-    oversampling = sampleRate >= 176000.0 ? 1 : sampleRate >= 88000.0 ? std::max (1, wanted / 2) : wanted;
+    const int factor = sampleRate >= 176000.0 ? 1 : sampleRate >= 88000.0 ? std::max (1, wanted / 2) : wanted;
+    if (prepared && factor == oversampling) return; // what sounds goes on
 
+    oversampling = factor;
     for (auto& v : voices) v.prepare (sampleRate, oversampling, std::min (0.5 * sampleRate, 22000.0));
     decimator.prepare (oversampling);
 }
