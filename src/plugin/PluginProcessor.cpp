@@ -453,16 +453,53 @@ void MigueloProcessor::update()
 }
 
 //==============================================================================
+// A song may go through version 1.0 and come back. That one takes a destination it does not have for its last one, the reverb. And what it
+// does not know in the values it writes again as it was, even next to another sound. So these values say whose they are.
+namespace
+{
+juce::String nameOf (const juce::ValueTree& preset)
+{
+    return preset["bank"].toString() + "/" + preset["slot"].toString() + "/" + preset["name"].toString();
+}
+
+juce::ValueTree forAnyVersion (juce::ValueTree values, const juce::ValueTree& preset)
+{
+    values.setProperty ("newValuesOf", nameOf (preset), nullptr);
+    for (auto param : values)
+    {
+        param.removeProperty ("newValue", nullptr);
+        const int i = findParam (param["id"].toString().toStdString());
+        if (i < 0 || paramInfo (i).firstChoices == 0 || (int) param["value"] < paramInfo (i).firstChoices) continue;
+        param.setProperty ("newValue", param["value"], nullptr);
+        param.setProperty ("value", 0.0f, nullptr);
+    }
+    return values;
+}
+
+juce::ValueTree fromAnyVersion (juce::ValueTree values, const juce::ValueTree& preset, int version)
+{
+    const bool areOfAnother = version < 2 && values["newValuesOf"].toString() != nameOf (preset);
+    for (int c = values.getNumChildren(); --c >= 0;)
+    {
+        auto param = values.getChild (c);
+        if (! areOfAnother && param.hasProperty ("newValue") && (int) param["value"] == 0) param.setProperty ("value", param["newValue"], nullptr);
+        else if (areOfAnother && findParam (param["id"].toString().toStdString()) >= kNumFirstParams) values.removeChild (c, nullptr);
+    }
+    return values;
+}
+} // namespace
+
 void MigueloProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::ValueTree root ("MigueloState");
-    root.setProperty ("version", 1, nullptr);
+    root.setProperty ("version", 2, nullptr);
     root.setProperty ("scale", editorScale.load(), nullptr);
     if (editorScaleRefused.load()) root.setProperty ("scaleRefused", true, nullptr);
     root.setProperty ("modWheel", getModWheel(), nullptr);
     root.setProperty ("exportUltra", isExportUltra(), nullptr);
-    root.appendChild (apvts.copyState(), nullptr);
-    root.appendChild (presets.toState(), nullptr);
+    const auto preset = presets.toState();
+    root.appendChild (forAnyVersion (apvts.copyState(), preset), nullptr);
+    root.appendChild (preset, nullptr);
 
     if (const auto xml = root.createXml())
         copyXmlToBinary (*xml, dest);
@@ -487,9 +524,10 @@ void MigueloProcessor::setStateInformation (const void* data, int size)
 
     midiMap.forgetPendingMoves();
     pendingProgram.store (-1);
+    const auto preset = root.getChildWithName ("Preset");
     if (const auto state = root.getChildWithName (apvts.state.getType()); state.isValid())
-        apvts.replaceState (state.createCopy());
-    presets.fromState (root.getChildWithName ("Preset"));
+        apvts.replaceState (fromAnyVersion (state.createCopy(), preset, root.getProperty ("version", 1)));
+    presets.fromState (preset);
     if (wrapperType == wrapperType_AudioUnit) reportedLoads.store (presets.getLoadCount()); // the host knows the name, perhaps one that the user gave the sound there
     if (juce::MessageManager::existsAndIsCurrentThread()) undoManager.clearUndoHistory();
     else                                                  forgetHistory.store (true); // it belongs to the message thread: update() will do it

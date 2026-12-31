@@ -14,6 +14,8 @@ using namespace miguelo;
 
 namespace
 {
+constexpr int kOldParams = 253; // version 1.0 had this many
+
 void randomiseEverything (MigueloProcessor& p, Rng& rng)
 {
     for (int i = 0; i < kNumParams; ++i) p.getParam (i).setValueNotifyingHost (rng.next01());
@@ -71,7 +73,7 @@ TEST_CASE ("plugin: automation of version 1.0 means the same to the last bit")
 {
     MigueloProcessor p;
     int different = 0;
-    for (int i = 0; i < 253; ++i)
+    for (int i = 0; i < kOldParams; ++i)
     {
         const auto& info = paramInfo (i);
         if (info.type == ParamType::Float) continue; // see "params: what version 1.1 added..."
@@ -235,7 +237,6 @@ TEST_CASE ("plugin: a session comes back exactly, also in another instance")
 
 TEST_CASE ("plugin: a session of version 1.0 sounds as it did")
 {
-    constexpr int kOldParams = 253;
     MigueloProcessor a, b;
     Rng rng;
     randomiseEverything (a, rng);
@@ -243,8 +244,10 @@ TEST_CASE ("plugin: a session of version 1.0 sounds as it did")
     juce::MemoryBlock state;
     a.getStateInformation (state);
     const auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    xml->setAttribute ("version", 1);
     auto* values = xml->getChildByName ("MigueloSynth");
     REQUIRE (values != nullptr && values->getNumChildElements() == kNumParams);
+    values->removeAttribute ("newValuesOf");
     for (int i = kOldParams; i < kNumParams; ++i)
         values->removeChildElement (values->getChildByAttribute ("id", paramInfo (i).id), true);
     CHECK (values->getNumChildElements() == kOldParams);
@@ -258,6 +261,54 @@ TEST_CASE ("plugin: a session of version 1.0 sounds as it did")
         if (! juce::exactlyEqual (b.getValue (i), expected)) ++different;
     }
     CHECK (different == 0);
+}
+
+TEST_CASE ("plugin: a song that goes through version 1.0 comes back as it was, or without what is new if there is another sound in it by now")
+{
+    // That version loads what it knows, passes on the rest as it is, and describes the preset anew
+    const auto throughVersion1 = [] (juce::MemoryBlock session, const juce::String& another)
+    {
+        const auto xml = juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize());
+        xml->setAttribute ("version", 1);
+        xml->removeAttribute ("exportUltra");
+        xml->getChildByName ("Preset")->removeAttribute ("locks");
+        if (another.isNotEmpty()) xml->getChildByName ("Preset")->setAttribute ("name", another);
+        for (auto* param : xml->getChildByName ("MigueloSynth")->getChildIterator())
+            if (const auto& info = paramInfo (findParam (param->getStringAttribute ("id").toStdString())); info.firstChoices > 0)
+                param->setAttribute ("value", std::min ((double) info.firstChoices - 1.0, param->getDoubleAttribute ("value")));
+        juce::AudioProcessor::copyXmlToBinary (*xml, session);
+        return session;
+    };
+    MigueloProcessor synth, other;
+    const int width = lfoParam (0, LfoDest1), reverb = lfoParam (1, LfoDest2);
+    synth.getPresets().loadFactoryPreset (5);
+    synth.setValue (width, (float) ModDest::WidthAB);
+    synth.setValue (reverb, (float) ModDest::ReverbMix);
+    synth.setValue (oscWidthParam (1), -60.0f);
+    synth.setValue (kArpSwingParam, 40.0f);
+    synth.setValue (kAmpLinkParam, 1.0f);
+    juce::MemoryBlock session;
+    synth.getStateInformation (session);
+    for (int round = 0; round < 2; ++round)
+    {
+        const auto returned = throughVersion1 (session, {});
+        other.getPresets().loadFactoryPreset (9);
+        other.setStateInformation (returned.getData(), (int) returned.getSize());
+        CHECK (differences (synth, other) == 0);
+        other.getStateInformation (session);
+    }
+
+    const auto returned = throughVersion1 (session, "Chosen there");
+    other.setStateInformation (returned.getData(), (int) returned.getSize());
+    int different = 0;
+    for (int i = 0; i < kNumParams; ++i)
+        different += juce::exactlyEqual (other.getValue (i), i == width || i >= kOldParams ? paramInfo (i).def : synth.getValue (i)) ? 0 : 1;
+    CHECK (different == 0);
+    other.getPresets().update();
+    other.setValue (width, (float) ModDest::WidthB); // and from now on it is a sound like any other
+    other.getStateInformation (session);
+    synth.setStateInformation (session.getData(), (int) session.getSize());
+    CHECK (differences (synth, other) == 0);
 }
 
 TEST_CASE ("plugin: whether exports are in Ultra quality belongs to the song, and version 1.0 did not do so")

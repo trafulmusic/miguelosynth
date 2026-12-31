@@ -62,8 +62,9 @@ constexpr int kMixerBase   = kCompBase    + kCmpStride;
 constexpr int kGlobalBase  = kMixerBase   + kMixStride;
 
 // Hosts find their automation by the place of a parameter. So whatever a later version adds goes to the end, wherever it belongs.
+constexpr int kNumFirstParams   = kGlobalBase    + kGloStride;     // in version 1.0
 // Version 1.1:
-constexpr int kWidthBase        = kGlobalBase    + kGloStride;     // one per oscillator
+constexpr int kWidthBase        = kNumFirstParams;                 // one per oscillator
 constexpr int kArpSwingParam    = kWidthBase     + kNumOscillators;
 constexpr int kAmpLinkParam     = kArpSwingParam + 1;
 
