@@ -1092,6 +1092,7 @@ TEST_CASE ("editor: among the favourites, a sound that loses its star stays unti
     presets.load (3);
     const Window window (synth);
     const Browser browser (window);
+    CHECK (browser.press (juce::KeyPress::deleteKey) && presets.getPreset (3).isFavourite); // here it would delete, which the factory's do not allow
     browser.show ("Favourites");
     CHECK (browser.getNumRows() == 5 && browser.list->getSelectedRow() == 0);
     CHECK (browser.press (juce::KeyPress::downKey));
@@ -1161,6 +1162,24 @@ TEST_CASE ("editor: among the favourites, a sound without its star may even get 
     browser.update();
     CHECK (showsMessage (browser.editor));
     CHECK (browser.getNumRows() == 2 && browser.getRow (1) == "Yours" && browser.list->getSelectedRow() == 1);
+}
+
+TEST_CASE ("editor: the star of a sound that has just gone does nothing")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    CHECK (presets.saveUserPreset ("Mine", "Bass", {}, {}, {}, false).wasOk());
+    const int mine = presets.getCurrentIndex();
+    const Window window (synth);
+    const Browser browser (window);
+    CHECK (presets.deletePreset (mine).wasOk()); // in another window, and this one has not heard of it yet
+    auto& star = browser.star (mine);
+    star.onClick();
+    static_cast<TinyButton&> (star).onRightClick();
+    CHECK (juce::Component::getCurrentlyModalComponent() == nullptr && ! showsMessage (browser.editor));
+    browser.list->updateContent();
+    CHECK (browser.list->getComponentForRowNumber (mine) == nullptr);
 }
 
 TEST_CASE ("editor: a star far away from the current preset does not move the list")
@@ -1537,6 +1556,8 @@ TEST_CASE ("editor: a screen reader can press the same star again and again")
     const Screen screen (*window);
     const Browser browser (window);
     screen.rest();
+    const auto* row = browser.star (5).getAccessibilityHandler()->getParent();
+    CHECK (row->getRole() == juce::AccessibilityRole::listItem && row->getChildren().size() == 1); // the star itself and nothing around it
     for (const bool isFavourite : { true, false, true })
     {
         browser.star (5).getAccessibilityHandler()->getActions().invoke (juce::AccessibilityActionType::press);
@@ -1661,6 +1682,12 @@ TEST_CASE ("editor: the menus of a preset and of Delete know the favourites")
         CHECK (items (bank).startsWith ("All banks"));
         CHECK (screen.comesTrue ([&] { return browser.list->hasKeyboardFocus (true); }) && browser.banks->getText() == "Favourites");
     }
+
+    // And without its star it can only be deleted
+    CHECK (presets.setFavourite (mine, false).wasOk());
+    browser.update();
+    screen.click (deleteButton, { 20.0f, 10.0f });
+    CHECK (items() == "Delete this preset...");
 }
 #endif
 

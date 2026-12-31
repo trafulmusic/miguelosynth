@@ -1290,6 +1290,26 @@ TEST_CASE ("presets: a star goes with its sound, whatever the plug-in does to it
     for (const auto& story : stories) tell (story, true);
 }
 
+TEST_CASE ("presets: a sound that could not get another name keeps its star")
+{
+    for (const bool isBank : { false, true })
+    {
+        const CleanFolder clean;
+        if (isBank) zoo();
+        else        single();
+        // It can be read, but its long name leaves no room for that of a temporary file
+        const auto folder = PresetLibrary::getUserFolder();
+        const juce::String extension (isBank ? ".miguelobank" : ".miguelo");
+        if (! folder.getChildFile ((isBank ? "Zoo" : "Foo") + extension).moveFileTo (folder.getChildFile (juce::String::repeatedString ("x", 240) + extension))) return; // Windows may not let us
+        MigueloProcessor synth;
+        auto& m = synth.getPresets();
+        m.rescanUserFolder();
+        CHECK (m.setFavourite (withComment (m, "star"), true).wasOk());
+        CHECK (m.renamePreset (withComment (m, "star"), "Bar").failed());
+        CHECK (stars (m) == "star" && countFavouritesInFile() == 1);
+    }
+}
+
 TEST_CASE ("presets: a star finds its sound when people sort and rename the files")
 {
     const Story stories[] {
@@ -1331,6 +1351,24 @@ TEST_CASE ("presets: a star finds its sound when people sort and rename the file
     PresetLibrary::getUserFolder().getChildFile ("Old/Foo.miguelo").deleteFile();
     m.rescanUserFolder();
     CHECK (stars (m) == "star" && countFavouritesInFile() == 1);
+
+    // Nor is a namesake while the file is there: perhaps only half of it has arrived from another computer
+    const auto preset = PresetLibrary::getUserFolder().getChildFile ("Basses/Foo.miguelo");
+    const auto text = preset.loadFileAsString();
+    preset.replaceWithText (text.substring (0, text.length() / 2));
+    write ("Old/Foo.miguelo", sound ("Foo", "other"));
+    m.rescanUserFolder();
+    CHECK (stars (m) == "none" && countFavouritesInFile() == 1);
+    preset.replaceWithText (text);
+    m.rescanUserFolder();
+    CHECK (stars (m) == "star");
+
+    // A star that has moved is not saved over a favourites.json that could not be read. This folder in its place would give way
+    PresetLibrary::getUserFolder().getChildFile ("Old/Foo.miguelo").deleteFile();
+    CHECK (favouritesFile().deleteFile() && favouritesFile().createDirectory().wasOk());
+    move ("Basses/Foo.miguelo", "Foo.miguelo");
+    m.rescanUserFolder();
+    CHECK (stars (m) == "star" && favouritesFile().isDirectory());
 }
 
 TEST_CASE ("presets: of equal sounds in a bank, the star stays on the one that got it")
@@ -1399,6 +1437,7 @@ TEST_CASE ("presets: a star is there for all instances at once, and other proces
     const CleanFolder clean;
     single();
     zoo();
+    write ("Mine.miguelo", sound ("From the future", "mine"));
     MigueloProcessor one, two;
     auto& a = one.getPresets();
     auto& b = two.getPresets();
@@ -1414,7 +1453,7 @@ TEST_CASE ("presets: a star is there for all instances at once, and other proces
     REQUIRE (json["presets"].isArray());
     CHECK (json["format"].toString() == "miguelo-favourites" && (int) json["version"] == 1);
     for (const char* entry : { R"({ "name": "PD Zebra", "colour": "green", "file": "Zoo.miguelobank" })", R"({ "name": "BS Ape", "file": "Zoo.miguelobank", "which": 1 })",
-                               R"({ "name": "From the future" })", R"({ "folder": "Pads" })", R"("a word")", "[ 7 ]" })
+                               R"({ "name": "Gone", "file": "Zoo.miguelobank" })", R"({ "name": "From the future" })", R"({ "folder": "Pads" })", R"("a word")", "[ 7 ]" })
         json["presets"].getArray()->add (juce::JSON::parse (juce::String (R"({ "x": )") + entry + " }")["x"]);
     json.getDynamicObject()->setProperty ("sorting", "by hand");
     favouritesFile().replaceWithText (juce::JSON::toString (json));
@@ -1425,7 +1464,7 @@ TEST_CASE ("presets: a star is there for all instances at once, and other proces
     CHECK (b.setFavourite (0, false).wasOk());
     CHECK (stars (b) == "first ape, zebra, star");
     const auto text = favouritesFile().loadFileAsString();
-    for (const char* kept : { "green", "by hand", "From the future", "Pads", "a word", "7" }) CHECK (text.contains (kept));
+    for (const char* kept : { "green", "by hand", "Gone", "From the future", "Pads", "a word", "7" }) CHECK (text.contains (kept));
     CHECK (text.contains ("PD Quagga") && ! text.contains ("PD Zebra"));
 
     // And who only looks at the list can ask for them
@@ -1502,6 +1541,7 @@ TEST_CASE ("presets: the list is copied and announced only when a star has come 
     };
     const CleanFolder clean;
     zoo();
+    write ("Mine.miguelo", sound ("Mine", "mine"));
     MigueloProcessor synth;
     auto& m = synth.getPresets();
     const juce::SharedResourcePointer<PresetLibrary> library;
@@ -1523,6 +1563,7 @@ TEST_CASE ("presets: the list is copied and announced only when a star has come 
         CHECK (fromLibrary.messages == (isAnother ? 1 : 0) && fromManager.messages == (isAnother ? 1 : 0));
         return isAnother;
     };
+    CHECK (isNews ([&] { CHECK (m.deletePreset (withComment (m, "mine")).wasOk()); }));
     const int ape = withComment (m, "star");
     CHECK (! isNews ([&] { CHECK (m.setFavourite (ape, false).wasOk()); }));
     CHECK (! favouritesFile().exists());
