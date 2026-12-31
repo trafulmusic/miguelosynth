@@ -317,6 +317,118 @@ TEST_CASE ("presets: loading is one step to undo, and A/B keeps two sounds")
     CHECK (m.getCurrent().name == "Init" && m.getCurrentIndex() == -1);
 }
 
+TEST_CASE ("presets: locked parameters keep their value whatever sound comes")
+{
+    const CleanFolder clean;
+    MigueloProcessor synth;
+    auto& m = synth.getPresets();
+    const int volume = oscParam (0, OscVolume), cutoff = filterParam (0, FltCutoff), main = mixerParam (MixMain), solo = globalParam (GloSolo);
+    synth.setValue (volume, 20.0f);
+    synth.setValue (cutoff, 500.0f);
+    CHECK (m.saveUserPreset ("One", "Bass", {}, {}, "Set", false).wasOk());
+
+    m.initPatch();
+    synth.setValue (volume, 90.0f);
+    synth.setValue (main, 33.0f);
+    synth.setValue (solo, (float) Solo::PartA);
+    m.setLocked ({ volume, main, solo }, true);
+    m.update();
+    CHECK (! m.isModified()); // another preset would not change it either
+    const auto isKept = [&] { return std::fabs (synth.getValue (volume) - 90.0f) + std::fabs (synth.getValue (main) - 33.0f) + std::fabs (synth.getValue (solo) - 1.0f) < 1.0e-3f; };
+
+    m.load (indexOf (m, "One"));
+    m.update();
+    CHECK (isKept() && ! m.isModified() && m.getCurrentIndex() == indexOf (m, "One"));
+    CHECK_NEAR (synth.getValue (cutoff), 500.0f, 0.1f);
+    m.initPatch();
+    CHECK (isKept());
+    m.loadProgram (0);
+    CHECK (isKept() && m.getCurrent().name == "One");
+    m.copyToClipboard (indexOf (m, "One"));
+    CHECK (m.pasteFromClipboard() && isKept());
+    for (const bool everything : { false, true })
+    {
+        const auto before = synth.getValue (cutoff);
+        m.randomise (everything);
+        CHECK (isKept() && ! juce::exactlyEqual (before, synth.getValue (cutoff)));
+    }
+    m.load (indexOf (m, "One"));
+    synth.setValue (cutoff, 900.0f); // and it can still be turned, and undone
+    synth.setValue (volume, 80.0f);
+    m.update();
+    CHECK (m.isModified());
+    m.revert();
+    CHECK_NEAR (synth.getValue (cutoff), 500.0f, 0.1f);
+    CHECK_NEAR (synth.getValue (volume), 80.0f, 1.0e-3f);
+
+    // Undo and A/B bring back exactly what was there
+    m.copyActiveToOther();
+    synth.setValue (volume, 70.0f);
+    m.toggleAB();
+    CHECK_NEAR (synth.getValue (volume), 80.0f, 1.0e-3f);
+    m.toggleAB();
+    CHECK_NEAR (synth.getValue (volume), 70.0f, 1.0e-3f);
+    m.setLocked ({ volume, main, solo }, false);
+    m.load (indexOf (m, "One"));
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+    m.setLocked ({ volume }, true);
+    CHECK (synth.getUndoManager().undo());
+    CHECK_NEAR (synth.getValue (volume), 70.0f, 1.0e-3f);
+    CHECK (synth.getUndoManager().redo());
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+
+    // The preset itself is as it was: without the lock it counts as changed, and Revert brings all of it
+    synth.setValue (volume, 60.0f);
+    m.load (indexOf (m, "One"));
+    CHECK_NEAR (synth.getValue (volume), 60.0f, 1.0e-3f);
+    m.setLocked ({ volume }, false);
+    m.update();
+    CHECK (m.isModified());
+    m.revert();
+    CHECK_NEAR (synth.getValue (volume), 20.0f, 1.0e-3f);
+
+    // What is saved is the sound of now
+    m.initPatch();
+    synth.setValue (volume, 45.0f);
+    m.setLocked ({ volume }, true);
+    m.load (indexOf (m, "One"));
+    CHECK (m.saveUserPreset ("Two", "Bass", {}, {}, "Set", false).wasOk());
+    CHECK_NEAR (m.getPreset (indexOf (m, "Two")).values[(size_t) volume], 45.0f, 1.0e-3f);
+}
+
+TEST_CASE ("presets: a session remembers the locks, and what the preset was like without them")
+{
+    const CleanFolder clean;
+    juce::MemoryBlock session, old;
+    const int volume = oscParam (0, OscVolume);
+    MigueloProcessor synth;
+    synth.getPresets().loadFactoryPreset (5);
+    const float original = synth.getValue (volume);
+    synth.getStateInformation (old);
+    synth.setValue (volume, original < 50.0f ? 77.0f : 22.0f);
+    const float mine = synth.getValue (volume);
+    synth.getPresets().setLocked ({ volume, mixerParam (MixMain) }, true);
+    synth.getPresets().loadFactoryPreset (5);
+    synth.getStateInformation (session);
+
+    MigueloProcessor other;
+    other.setStateInformation (session.getData(), (int) session.getSize());
+    auto& m = other.getPresets();
+    m.update();
+    CHECK (m.getLocks().count() == 2 && m.getLocks().isLocked (volume));
+    CHECK (! m.isModified());
+    CHECK_NEAR (other.getValue (volume), mine, 1.0e-3f);
+    m.loadFactoryPreset (6);
+    CHECK_NEAR (other.getValue (volume), mine, 1.0e-3f);
+    other.setStateInformation (session.getData(), (int) session.getSize());
+    m.setLocked ({ volume }, false);
+    m.revert();
+    CHECK_NEAR (other.getValue (volume), original, 1.0e-3f);
+
+    other.setStateInformation (old.getData(), (int) old.getSize()); // one without any
+    CHECK (m.getLocks().count() == 0);
+}
+
 TEST_CASE ("presets: undo takes back one thing at a time, and only what the user did")
 {
     const CleanFolder clean;
@@ -427,6 +539,48 @@ TEST_CASE ("presets: an export follows a program change at once")
     note.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
     for (int i = 0; i < 10; ++i) { synth.processBlock (audio, note); note.clear(); }
     CHECK_LT (audio.getMagnitude (0, 512), 1.0e-3f);
+
+    // Locks count as well, before and after the parameters have followed
+    synth.update();
+    synth.setValue (mixerParam (MixMain), 70.0f);
+    synth.setValue (oscParam (0, OscVolume), 0.0f);
+    m.setLocked ({ oscParam (0, OscVolume) }, true);
+    CHECK_LT (levelAfter (0), 1.0e-6f);
+    synth.update();
+    CHECK (m.getCurrent().name == "Loud");
+    CHECK_LT (levelAfter (0), 1.0e-6f);
+    m.setLocked ({ oscParam (0, OscVolume) }, false);
+    CHECK_GT (levelAfter (0), 0.05f);
+}
+
+TEST_CASE ("presets: an export is in Ultra quality without touching the parameter")
+{
+    const auto render = [] (bool isExport, Quality quality, bool always)
+    {
+        MigueloProcessor synth;
+        synth.setValue (oscParam (0, OscRetrig), 1.0f);
+        synth.setValue (filterParam (0, FltDrive), 80.0f);
+        synth.setValue (globalParam (GloQuality), (float) quality);
+        synth.setValue (kExportUltraParam, always);
+        synth.setNonRealtime (isExport);
+        synth.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 93, 1.0f), 0);
+        std::vector<float> all;
+        for (int i = 0; i < 10; ++i)
+        {
+            synth.processBlock (audio, midi);
+            midi.clear();
+            all.insert (all.end(), audio.getReadPointer (0), audio.getReadPointer (0) + 512);
+        }
+        CHECK (juce::roundToInt (synth.getValue (globalParam (GloQuality))) == (int) quality);
+        return all;
+    };
+    const auto eco = render (false, Quality::Eco, true), ultra = render (false, Quality::Ultra, true);
+    CHECK (eco != ultra);
+    CHECK (render (true, Quality::Eco, true) == ultra);
+    CHECK (render (true, Quality::Eco, false) == eco);
 }
 
 namespace

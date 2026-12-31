@@ -25,10 +25,10 @@ bool sameValue (const ParamInfo& p, float a, float b)
     return std::fabs (valueToNormalised (p, a) - valueToNormalised (p, b)) < 1.0e-3f;
 }
 
-bool samePatch (const PresetManager::Values& a, const PresetManager::Values& b)
+bool samePatch (const PresetManager::Values& a, const PresetManager::Values& b, const ParamLocks* ignored = nullptr)
 {
     for (int i = 0; i < kNumParams; ++i)
-        if (paramInfo (i).inPreset && ! sameValue (paramInfo (i), a[(size_t) i], b[(size_t) i])) return false;
+        if (paramInfo (i).inPreset && ! sameValue (paramInfo (i), a[(size_t) i], b[(size_t) i]) && (ignored == nullptr || ! ignored->isLocked (i))) return false;
     return true;
 }
 
@@ -153,6 +153,23 @@ PresetManager::Values PresetManager::captureCurrent() const
     return v;
 }
 
+std::vector<std::pair<int, float>> PresetManager::getLockedValues() const
+{
+    std::vector<std::pair<int, float>> kept;
+    if (locks.count() == 0) return kept;
+    const auto now = captureCurrent();
+    for (int i = 0; i < kNumParams; ++i)
+        if (locks.isLocked (i)) kept.emplace_back (i, now[(size_t) i]);
+    return kept;
+}
+
+void PresetManager::setLocked (const std::vector<int>& params, bool shouldBeLocked)
+{
+    for (const int i : params) locks.set (i, shouldBeLocked);
+    parametersTouched.store (true); // whether it is modified may look different now
+    sendChangeMessage();
+}
+
 PresetInfo PresetManager::describeCurrent() const
 {
     auto p = getCurrent();
@@ -206,7 +223,9 @@ void PresetManager::use (PresetInfo p, bool isListed, const juce::String& undoNa
         bool undo() override    { manager.setCurrent (before.preset, before.isListed); manager.placeWheel (before.preset); manager.parametersTouched.store (true); return true; }
     };
 
-    apply (p.values, undoName);
+    auto values = p.values;
+    for (const auto& [param, value] : getLockedValues()) values[(size_t) param] = value;
+    apply (values, undoName);
     undoManager.perform (new Change (*this, { getCurrent(), listed }, { std::move (p), isListed }));
     undoManager.beginNewTransaction(); // what a switch or a controller changes from now on is another step
 }
@@ -341,7 +360,7 @@ void PresetManager::randomise (bool everything)
     rng.seed ((uint32_t) juce::Random::getSystemRandom().nextInt());
     PresetInfo p;
     p.name = "Random Banana";
-    p.values = everything ? wildPatch (rng, captureCurrent()) : randomPatch (rng);
+    p.values = everything ? wildPatch (rng, captureCurrent(), getLockedValues()) : randomPatch (rng, getLockedValues());
     use (std::move (p), false, "Randomise");
 }
 
@@ -523,6 +542,7 @@ juce::ValueTree PresetManager::toState() const
     t.setProperty ("slot", loaded.slot, nullptr);
     t.setProperty ("number", place.number, nullptr);
     if (loaded.modWheel.has_value()) t.setProperty ("wheel", *loaded.modWheel, nullptr);
+    if (locks.count() > 0) t.setProperty ("locks", locks.toText(), nullptr);
     if (! samePatch (captureCurrent(), loaded.values)) // for Revert, also where the preset is not installed
         t.setProperty ("original", PresetLibrary::toText (PresetLibrary::toJson (loaded), true), nullptr);
     return t;
@@ -541,6 +561,7 @@ void PresetManager::fromState (const juce::ValueTree& t)
     p.bank = t.getProperty ("bank", "").toString();
     p.slot = t.getProperty ("slot", 0);
     if (t.hasProperty ("wheel")) p.modWheel = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("wheel"));
+    locks.fromText (t.getProperty ("locks", "").toString());
     const bool isListed = t.getProperty ("listed", false);
     const int number = juce::jmax (1, (int) t.getProperty ("number", 1));
     p.number = isListed ? number : 0;
@@ -566,7 +587,7 @@ void PresetManager::update()
     const auto current = captureCurrent();
     {
         const juce::ScopedLock sl (lock);
-        const bool differs = ! samePatch (current, loaded.values);
+        const bool differs = ! samePatch (current, loaded.values, &locks);
         if (std::exchange (modified, differs) == differs) return;
     }
     sendChangeMessage();

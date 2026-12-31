@@ -2,6 +2,7 @@
 // Miguelo Synth — the current preset of one plugin instance: loading, comparing, saving, session state.
 #pragma once
 
+#include "ParamLocks.h"
 #include "PresetLibrary.h"
 
 namespace miguelo
@@ -30,7 +31,8 @@ public:
     bool isModified() const                          { return modified; }
 
     /** Refreshes the modified flag after parameter changes. Called by the processor's timer:
-        automation arrives on the audio thread, which must not post messages itself. */
+        automation arrives on the audio thread, which must not post messages itself. What is locked does not
+        count: another preset would not change it either. */
     void update();
 
     void load (int index);
@@ -80,6 +82,11 @@ public:
     juce::Result importFile (const juce::File&, PresetLibrary::Imported&, bool moreToCome = false);
     juce::Result exportPreset (const juce::File&) const;
 
+    //==== Locked parameters keep their value whatever sound comes: presets, programs, Init, Revert, Randomise, paste. Undo and A/B
+    //==== bring back exactly what was there.
+    const ParamLocks& getLocks() const noexcept      { return locks; }
+    void setLocked (const std::vector<int>& params, bool shouldBeLocked);
+
     //==== A/B compare
     void toggleAB();
     bool isShowingB() const                          { return showingB; }
@@ -103,6 +110,7 @@ private:
     void setParameters (const Values&);
     void loadFile (const juce::File&);
     Values captureCurrent() const;
+    std::vector<std::pair<int, float>> getLockedValues() const;
     void placeWheel (const PresetInfo&);
 
     /** One of the two sounds of A/B: what was loaded there, and what became of it. */
@@ -127,6 +135,7 @@ private:
     bool listed = false;                             // ... from the list
     Place place;
     std::atomic<int> loadCount { 0 }, namesVersion { 0 };
+    ParamLocks locks;
     Side other;                                      // the one that A/B switches to
     bool showingB = false, modified = false;
     std::atomic<juce::Thread::ThreadID> applying { nullptr };

@@ -38,6 +38,9 @@ public:
         and automation is a line, not a staircase. */
     void setParams (const float* values, int samplesToNext = 0);
     void setTransport (const Transport&);
+    /** The host is writing a file and has all the time in the world. Unless the patch says otherwise the quality is Ultra then, from the
+        next setParams() on. */
+    void setExporting (bool shouldBe) { exporting = shouldBe; }
 
     //==== MIDI, applied at the start of the next process() call
     void noteOn (int note, float velocity01);
@@ -62,7 +65,7 @@ private:
     static constexpr int kChunk = 64;                   // effect block size
 
     //==== Parameters
-    void applyQuality();
+    void applyQuality (int quality);
     void smoothParams (int n);
     void decodeParams();
 
@@ -85,6 +88,7 @@ private:
     double sampleRate = 44100.0;
     int oversampling = 2;
     int activeQuality = -1;
+    bool exporting = false;
 
     std::array<float, (size_t) kNumParams> p {}, target {};   // p glides towards target
     std::array<int, (size_t) kNumParams> gliding {};          // indices of the values on the move

@@ -586,6 +586,35 @@ TEST_CASE ("engine: the same sound at every sample rate and quality")
     }
 }
 
+TEST_CASE ("engine: an export has the best quality, unless the user wants it to sound as before")
+{
+    enum { Live, Export, LateExport };
+    auto play = [] (int how, Quality quality, bool always)
+    {
+        Rig s;
+        s[oscParam (0, OscRetrig)] = 1.0f;
+        s[filterParam (0, FltType)] = (float) FilterType::LowPass;
+        s[filterParam (0, FltDrive)] = 80.0f;
+        s[globalParam (GloQuality)] = (float) quality;
+        s[kExportUltraParam] = always ? 1.0f : 0.0f;
+        s.e->setExporting (how == Export);
+        s.e->setParams (s.v.data());
+        s.e->prepare (s.rate, 512);
+        if (how == LateExport) s.e->setExporting (true); // the host says so only when it is about to start
+        s.on (81);
+        s.play (0.1);
+        return s.l;
+    };
+    const auto eco = play (Live, Quality::Eco, true), ultra = play (Live, Quality::Ultra, true);
+    CHECK (eco != ultra);
+    for (const int how : { Export, LateExport })
+    {
+        CHECK (play (how, Quality::Eco, true) == ultra);
+        CHECK (play (how, Quality::Eco, false) == eco);
+        CHECK (play (how, Quality::Ultra, false) == ultra);
+    }
+}
+
 TEST_CASE ("engine: tells how long the sound lasts")
 {
     for (int kind = 0; kind < 8; ++kind)

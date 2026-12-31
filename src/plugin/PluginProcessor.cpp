@@ -177,6 +177,7 @@ void MigueloProcessor::setModWheelFromGui (float value01)
 //==============================================================================
 void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
 {
+    engine.setExporting (isNonRealtime());
     engine.prepare (sampleRate, juce::jmax (1, maximumBlockSize));
     readParameters();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
@@ -301,6 +302,8 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
             std::optional<float> wheel;
             if (presets.getProgramValues (program, nextSound, wheel))
             {
+                for (size_t i = 0; i < nextSound.size(); ++i)
+                    if (presets.getLocks().isLocked ((int) i)) nextSound[i] = snapshot[i];
                 for (auto& position : automated) position.store (-1.0f);
                 putNextSound();
                 engine.setParams (snapshot.data());
@@ -360,6 +363,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     readParameters();
     if (playsNextSound) putNextSound();
     midiMap.apply (moves, snapshot.data());
+    engine.setExporting (isNonRealtime()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 
     Transport t;

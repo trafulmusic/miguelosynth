@@ -33,27 +33,29 @@ float chordPeak (PatchValues values)
 }
 
 /** Chance makes some patches fifty times louder than others. */
-void setVolume (PatchValues& v)
+void setVolume (PatchValues& v, const FixedValues& fixed)
 {
     constexpr float wantedPeak = 0.35f; // leaves room for bigger chords
     const int volume = mixerParam (MixMain);
+    for (const auto& [param, value] : fixed) v[(size_t) param] = value;
+    if (std::any_of (fixed.begin(), fixed.end(), [] (const auto& f) { return f.first == mixerParam (MixMain); })) return;
     v[(size_t) volume] = 100.0f;
     v[(size_t) volume] = sanitiseValue (paramInfo (volume), std::max (15.0f, mainPosition (wantedPeak / std::max (1.0e-3f, chordPeak (v)))));
 }
 } // namespace
 
-PatchValues wildPatch (Rng& r, const PatchValues& current)
+PatchValues wildPatch (Rng& r, const PatchValues& current, const FixedValues& fixed)
 {
     auto v = current;
     for (int i = 0; i < kNumParams; ++i)
         if (paramInfo (i).inPreset) v[(size_t) i] = normalisedToValue (paramInfo (i), r.next01());
     for (const int i : { (int) GloPolyphony, (int) GloBendRange, (int) GloTune }) v[(size_t) globalParam (i)] = current[(size_t) globalParam (i)];
     v[(size_t) globalParam (GloSolo)] = 0.0f;
-    setVolume (v);
+    setVolume (v, fixed);
     return v;
 }
 
-PatchValues randomPatch (Rng& r)
+PatchValues randomPatch (Rng& r, const FixedValues& fixed)
 {
     PatchValues v {};
     getDefaultValues (v.data());
@@ -162,7 +164,7 @@ PatchValues randomPatch (Rng& r)
         set (reverbParam (RevMix), character == Pad ? range (60.0f, 80.0f) : range (40.0f, 65.0f));
     }
 
-    setVolume (v);
+    setVolume (v, fixed);
     return v;
 }
 

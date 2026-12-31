@@ -120,7 +120,8 @@ void Engine::setParams (const float* values, int samplesToNext)
     if (isFirst) numGliding = 0;
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump
     if (changed || patch.revision == 0) decodeParams();
-    if (activeQuality != (int) p[(size_t) globalParam (GloQuality)]) applyQuality();
+    const int quality = exporting && p[(size_t) kExportUltraParam] >= 0.5f ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
+    if (activeQuality != quality) applyQuality (quality);
 }
 
 /** Moves the values that are on their way by n samples, in knob space so every curve feels even. */
@@ -190,9 +191,9 @@ void Engine::decodeParams()
     }
 }
 
-void Engine::applyQuality()
+void Engine::applyQuality (int quality)
 {
-    activeQuality = (int) p[(size_t) globalParam (GloQuality)];
+    activeQuality = quality;
     const int wanted = 1 << std::clamp (activeQuality, 0, 2);
     // At high host rates the voices already have all the headroom they need
     oversampling = sampleRate >= 176000.0 ? 1 : sampleRate >= 88000.0 ? std::max (1, wanted / 2) : wanted;
