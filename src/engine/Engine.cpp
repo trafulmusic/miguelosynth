@@ -169,12 +169,12 @@ bool Engine::startLine (int index, float value, int samples)
 {
     const auto k = (size_t) index;
     const auto& info = paramInfo (index);
-    const float goal = sanitiseValue (info, value);
-    const float from = lineLeft[k] > 0 ? line[k] : valueToNormalised (info, target[k]);
-    if (std::fabs (valueToNormalised (info, goal) - from) * kGlideSeconds * (float) sampleRate > (float) samples) return false;
+    const float goal = sanitiseValue (info, value), glide = kGlideSeconds * (float) sampleRate;
+    const float from = valueToNormalised (info, target[k]), to = valueToNormalised (info, goal);
+    if (std::fabs (to - from) * glide > (float) samples) return false;
 
-    line[k] = from;
-    lineLeft[k] = samples;
+    if (lineLeft[k] == 0) line[k] = from;
+    lineLeft[k] = std::max (samples, (int) std::ceil (std::fabs (to - line[k]) * glide)); // what is left of the line before takes its time, too
     target[k] = goal;
     startGliding (index);
     return true;

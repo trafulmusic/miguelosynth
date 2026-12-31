@@ -924,8 +924,13 @@ TEST_CASE ("engine: a move within a block is a straight line of knob positions, 
             CHECK_NEAR (gainAt (x, full, (size_t) t), line + glide, glide > 0.0 ? 0.03 : 0.01);
         }
     }
+    // Two pieces of one line, of which the first one has begun late: the second one is no jump, and the glide ends when it should
+    const auto late = play (volume, 0.7f, { { 0, 0.2f, 0 }, { 15, 0.21f, 80 }, { 80, 0.210125f, 1 }, { 80, 0.8f, 4720 } });
+    for (int t = 640; t < 4800; t += 160) CHECK_NEAR (gainAt (late, full, (size_t) t), 0.2 + 0.6 * t / 4800.0, 0.01);
     const auto x = play (volume, 0.2f, { { 0, 0.8f, 4800 }, { 2400, 0.2f, 1600 } }); // the first one is half way
     for (int t = 2432; t < 6400; t += 160) CHECK_NEAR (gainAt (x, full, (size_t) t), std::max (0.2, 0.5 - 0.3 * (t - 2400) / 1600.0), 0.01);
+    const auto fast = play (volume, 0.1f, { { 0, 0.9f, 480 }, { 16, 0.91f, 16 } }); // what is left of it is not done in no time
+    CHECK_NEAR (gainAt (fast, full, 240), 0.515, 0.04);
 
     const auto line = play (cutoff, 0.7f, { { 0, 0.2f, 0 }, { 0, 0.8f, 4800 } });
     for (const int t : { 2400, 3600, 6000 })
