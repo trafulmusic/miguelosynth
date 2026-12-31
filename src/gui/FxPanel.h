@@ -16,6 +16,11 @@ public:
     ~FxPanel() override;
     void showPage (int);
     int getPage() const { return current; }
+    juce::Component& getTab (int page);
+    /** What can be modulated on a page. */
+    static ModDest getDestination (int page);
+    /** A dot on the tab. */
+    void showModulated (int page, bool);
     void advance (const Telemetry&);
     void paint (juce::Graphics&) override;
 

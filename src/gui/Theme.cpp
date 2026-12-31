@@ -51,15 +51,18 @@ void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float corner)
     g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
 }
 
+juce::Rectangle<float> getTitlePill (const juce::String& text, juce::Point<float> topLeft, float height)
+{
+    return { topLeft.x, topLeft.y, juce::GlyphArrangement::getStringWidth (getFont (FontWeight::Logo, height * 0.78f), text) + height * 0.95f, height };
+}
+
 juce::Rectangle<float> drawTitlePill (juce::Graphics& g, const juce::String& text, juce::Point<float> topLeft, juce::Colour accent, float height)
 {
-    const auto font = getFont (FontWeight::Logo, height * 0.78f);
-    const auto width = juce::GlyphArrangement::getStringWidth (font, text) + height * 0.95f;
-    const juce::Rectangle<float> r (topLeft.x, topLeft.y, width, height);
+    const auto r = getTitlePill (text, topLeft, height);
     g.setColour (accent);
     g.fillRoundedRectangle (r, height * 0.5f);
     g.setColour (colours::ink);
-    g.setFont (font);
+    g.setFont (getFont (FontWeight::Logo, height * 0.78f));
     g.drawText (text, r.translated (0.0f, -0.5f), juce::Justification::centred, false);
     return r;
 }

@@ -7,6 +7,24 @@
 namespace miguelo
 {
 
+/** Lies on the title of a source of modulation: drag it onto a control to connect the two. */
+class SourceHandle : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    SourceHandle (GuiContext&, ModSource, juce::Colour);
+    /** The title, whose size it takes. */
+    void setText (const juce::String&, juce::Point<float> topLeft);
+    void paint (juce::Graphics&) override;
+    void mouseDrag (const juce::MouseEvent& e) override { if (context.onSourceDragged) context.onSourceDragged (source, e, true); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (context.onSourceDragged) context.onSourceDragged (source, e, false); }
+
+private:
+    GuiContext& context;
+    const ModSource source;
+    const juce::Colour colour;
+    juce::String text;
+};
+
 /** Dark module with a title pill. Owns its controls; bounds are given in the unscaled layout. */
 class Panel : public juce::Component
 {
@@ -29,12 +47,15 @@ protected:
         Those of the same kind can be pasted into each other, also across presets and plugin instances. */
     void addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name = {}, int oneMore = -1);
     void setTitle (const juce::String&);
+    /** The title can be dragged onto controls. */
+    void makeSource (ModSource);
 
     GuiContext& context;
     const juce::Colour accent;
 
 private:
     juce::String title;
+    std::unique_ptr<SourceHandle> handle;
     std::vector<std::unique_ptr<juce::Component>> children;
 };
 

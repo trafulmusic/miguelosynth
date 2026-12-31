@@ -5,6 +5,10 @@
 
 #include <set>
 
+#if JUCE_LINUX || JUCE_BSD
+namespace juce::detail { bool dispatchNextMessageOnSystemQueue (bool returnIfNoPendingMessages); }
+#endif
+
 using namespace miguelo;
 
 namespace
@@ -57,6 +61,48 @@ bool isTicked (const juce::PopupMenu& menu, const juce::String& text)
         if (it.getItem().text == text) return it.getItem().isTicked;
     return false;
 }
+
+/** Empty if there is no such entry. */
+juce::PopupMenu subMenu (const juce::PopupMenu& menu, const juce::String& text)
+{
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+        if (it.getItem().text == text && it.getItem().subMenu != nullptr) return *it.getItem().subMenu;
+    return {};
+}
+
+ParamValues allValues (MigueloProcessor& synth)
+{
+    ParamValues values;
+    for (int i = 0; i < kNumParams; ++i) values[(size_t) i] = synth.getValue (i);
+    return values;
+}
+
+/** Drags the title of a module: that of the panel which this control is in. */
+class TitleDrag
+{
+public:
+    TitleDrag (MigueloEditor& editor, int param)
+    {
+        for (auto* child : control (editor, param).getParentComponent()->getChildren())
+            if (auto* h = dynamic_cast<SourceHandle*> (child)) handle = h;
+        at = start = handle->getLocalBounds().toFloat().getCentre();
+    }
+    void to (juce::Component& c, int keys = 0)
+    {
+        at = handle->getLocalPoint (&c, c.getLocalBounds().toFloat().getCentre());
+        handle->mouseDrag (event (juce::ModifierKeys::leftButtonModifier | keys));
+    }
+    void letGo (int keys = 0) { handle->mouseUp (event (keys)); }
+
+private:
+    juce::MouseEvent event (int modifiers) const
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return { juce::Desktop::getInstance().getMainMouseSource(), at, modifiers, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, handle, handle, now, start, now, 1, true };
+    }
+    SourceHandle* handle = nullptr;
+    juce::Point<float> start, at;
+};
 
 /** The C or P button next to a control. */
 juce::Button& copyButton (MigueloEditor& editor, int param, const char* name)
@@ -324,6 +370,278 @@ TEST_CASE ("editor: only the pulse waves have a width, and their picture shows i
         CHECK ((picture (50.0f) != before) == isPulse);
         CHECK (picture (0.0f) == before);
     }
+}
+
+TEST_CASE ("editor: the title of an LFO or an envelope, dropped on a control, modulates it")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    ReadOut* readOut = nullptr;
+    forEach<ReadOut> (*editor, [&] (ReadOut& r) { readOut = &r; });
+    auto& volume = control (*editor, oscParam (1, OscVolume));
+    const std::pair<ModSource, int> titles[] { { ModSource::AmpEnvA, ampEnvParam (0, AmpDecay) }, { ModSource::AmpEnvB, ampEnvParam (1, AmpDecay) },
+                                               { ModSource::ModEnv1, modEnvParam (0, MenvDecay) }, { ModSource::ModEnv2, modEnvParam (1, MenvDecay) },
+                                               { ModSource::Lfo1, lfoParam (0, LfoGain) }, { ModSource::Lfo2, lfoParam (1, LfoGain) } };
+    const auto before = allValues (synth);
+    for (const float zoom : { 0.5f, 1.0f, 1.3f })
+    {
+        editor->setSize (juce::roundToInt (MigueloEditor::kBaseWidth * zoom), juce::roundToInt (MigueloEditor::kBaseHeight * zoom));
+        for (const auto& [source, param] : titles)
+        {
+            const Gestures gestures (synth);
+            TitleDrag drag (*editor, param);
+            drag.to (control (*editor, mixerParam (MixMain)));
+            drag.to (volume);
+            CHECK (allValues (synth) == before && gestures.begun == 0);
+            editor->advance (0.02f); // with everything lit up
+            CHECK_GT (detail (editor->createComponentSnapshot (editor->getLocalBounds())), 0.05);
+            drag.letGo();
+
+            const auto found = connectionsTo (ModDest::VolumeA, allValues (synth));
+            REQUIRE (found.size() == 1);
+            CHECK (found[0].source == source && found[0].dest == ModDest::VolumeA);
+            CHECK_NEAR (found[0].amount, defaultAmount (source, ModDest::VolumeA), 1.0e-3f);
+            CHECK (gestures.begun > 0 && gestures.begun == gestures.ended);
+            CHECK (readOut->showsMessage());
+            volume.mouseEnter (mouse (volume, 0)); // it is there already, and the message is what the user wants to read
+            CHECK (readOut->showsMessage());
+
+            CHECK (synth.getUndoManager().undo()); // in one step
+            CHECK (allValues (synth) == before);
+        }
+    }
+}
+
+TEST_CASE ("editor: a source can be dropped on whatever modulation reaches, and with Shift in both parts")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    FxPanel* fx = nullptr;
+    forEach<FxPanel> (*editor, [&] (FxPanel& f) { fx = &f; });
+    synth.setValue (lfoParam (1, LfoSync), 1.0f);
+    const auto before = allValues (synth);
+    /** Where LFO 1 goes when it is dropped there. */
+    const auto drop = [&] (juce::Component& on, int keys = 0)
+    {
+        TitleDrag drag (*editor, lfoParam (0, LfoGain));
+        drag.to (on, keys);
+        drag.letGo (keys);
+        const auto dest = (ModDest) (int) synth.getValue (lfoParam (0, LfoDest1));
+        if (dest != ModDest::None) CHECK (synth.getUndoManager().undo());
+        CHECK (allValues (synth) == before);
+        return dest;
+    };
+    struct Case { int param; ModDest dest, withShift; };
+    for (const auto& c : { Case { oscParam (0, OscVolume), ModDest::VolumeA, ModDest::VolumeAB },
+                           Case { oscParam (1, OscFine), ModDest::PitchA, ModDest::PitchAB },
+                           Case { oscParam (1, OscOctave), ModDest::PitchA, ModDest::PitchAB },
+                           Case { oscWidthParam (0), ModDest::WidthA, ModDest::WidthAB },
+                           Case { filterParam (0, FltCutoff), ModDest::CutoffA, ModDest::CutoffAB },
+                           Case { filterCtrlParam (FcCutoff), ModDest::CutoffAB, ModDest::CutoffAB },
+                           Case { mixerParam (MixPartB), ModDest::MixB, ModDest::MixAB },
+                           Case { lfoParam (0, LfoRate), ModDest::Lfo1Rate, ModDest::Lfo1Rate },
+                           Case { lfoParam (1, LfoDivision), ModDest::Lfo2Rate, ModDest::Lfo2Rate },
+                           Case { filterParam (0, FltDrive), ModDest::None, ModDest::None },
+                           Case { mixerParam (MixMain), ModDest::None, ModDest::None } })
+    {
+        CHECK (drop (control (*editor, c.param)) == c.dest);
+        CHECK (drop (control (*editor, c.param), juce::ModifierKeys::shiftModifier) == c.withShift);
+    }
+    CHECK (drop (control (*editor, oscParam (2, OscVolume))) == ModDest::VolumeA); // that of part B is hidden behind it
+
+    // An effect takes it on its tab, whichever page is open, and shows what has happened
+    for (int page = 0; page < FxPanel::NumPages; ++page)
+    {
+        const int other = (page + 1) % FxPanel::NumPages;
+        fx->showPage (other);
+        CHECK (drop (fx->getTab (page)) == FxPanel::getDestination (page));
+        CHECK (fx->getPage() == (FxPanel::getDestination (page) == ModDest::None ? other : page));
+    }
+}
+
+TEST_CASE ("editor: a source that is let go nowhere, or whose window goes away, changes nothing")
+{
+    MigueloProcessor synth;
+    const auto before = allValues (synth);
+    {
+        const Window editor (synth);
+        auto& cutoff = control (*editor, filterParam (0, FltCutoff));
+        juce::Component *stage = nullptr, *readOut = nullptr;
+        forEach<MigueloStage> (*editor, [&] (MigueloStage& s) { stage = &s; });
+        forEach<ReadOut> (*editor, [&] (ReadOut& r) { readOut = &r; });
+
+        TitleDrag onNothing (*editor, lfoParam (0, LfoGain));
+        onNothing.to (cutoff);
+        onNothing.to (*stage);
+        CHECK_GT (readOut->getAlpha(), 0.9f);
+        onNothing.letGo();
+        CHECK (allValues (synth) == before);
+        editor->advance (0.02f);
+        CHECK (readOut->getAlpha() <= 0.0f); // and there is nothing to say
+
+        // The list of presets takes the place of the knobs meanwhile
+        TitleDrag onList (*editor, lfoParam (0, LfoGain));
+        onList.to (cutoff);
+        forEach<juce::Button> (*editor, [&] (juce::Button& b) { if (b.getButtonText() == "Save") b.onClick(); });
+        CHECK (! cutoff.getParentComponent()->isVisible());
+        editor->advance (0.02f);
+        onList.to (cutoff);
+        onList.letGo();
+        CHECK (allValues (synth) == before);
+
+        TitleDrag onEnd (*editor, lfoParam (0, LfoGain));
+        onEnd.to (control (*editor, mixerParam (MixPartA)));
+    }
+    CHECK (allValues (synth) == before);
+}
+
+TEST_CASE ("editor: knobs show how far modulation moves them, and where they are now while there is something to hear")
+{
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 256);
+    const Window editor (synth);
+    FxPanel* fx = nullptr;
+    forEach<FxPanel> (*editor, [&] (FxPanel& f) { fx = &f; });
+    fx->showPage (FxPanel::Room);
+
+    int place = 0;
+    const auto connect = [&] (ModSource source, ModDest dest, float amount)
+    {
+        synth.setValue (miscParam (place / 2, MiscSource), (float) source);
+        synth.setValue (miscParam (place / 2, place % 2 == 0 ? MiscDest1 : MiscDest2), (float) dest);
+        synth.setValue (miscParam (place / 2, place % 2 == 0 ? MiscAmount1 : MiscAmount2), amount);
+        ++place;
+    };
+    connect (ModSource::ModWheel, ModDest::PanA, 50.0f);
+    connect (ModSource::ModWheel, ModDest::ReverbMix, -30.0f);
+    connect (ModSource::Velocity, ModDest::CutoffAB, 10.0f);
+    connect (ModSource::Velocity, ModDest::PhaseA, 50.0f);
+    connect (ModSource::Lfo1, ModDest::VolumeA, 40.0f);
+
+    juce::AudioBuffer<float> audio (2, 256);
+    const auto play = [&] (const juce::MidiMessage& message, float seconds)
+    {
+        juce::MidiBuffer midi (message);
+        for (int i = 0; i < juce::roundToInt (seconds * 48000.0f / 256.0f); ++i) { synth.processBlock (audio, midi); midi.clear(); }
+        editor->advance (0.02f);
+    };
+    struct Expected { int param; float low, high, now; };
+    const auto check = [&] (const Expected& e, bool isHeard)
+    {
+        const auto m = control (*editor, e.param).getModulation();
+        CHECK_NEAR (m.low, e.low, 1.0e-3f);
+        CHECK_NEAR (m.high, e.high, 1.0e-3f);
+        if (isHeard) CHECK_NEAR (m.now, e.now, 1.0e-2f);
+        CHECK (m.isHeard == isHeard);
+    };
+    const auto& cutoff = paramInfo (filterParam (0, FltCutoff));
+    const float octave = valueToNormalised (cutoff, 880.0f) - valueToNormalised (cutoff, 440.0f);
+    const float velocity = 80.0f / 127.0f;
+    const Expected voices[] { { oscParam (0, OscPan), 0.0f, 0.5f, 0.5f }, { oscParam (1, OscPan), 0.0f, 0.5f, 0.5f },
+                              { filterParam (0, FltCutoff), 0.0f, octave, velocity * octave }, { oscParam (0, OscPhase), 0.0f, 0.5f, velocity * 0.5f } };
+    const Expected effect { reverbParam (RevMix), -0.3f, 0.0f, -0.3f };
+
+    play (juce::MidiMessage::controllerEvent (1, 1, 127), 0.2f);
+    for (const auto& e : voices) check (e, false);
+    check (effect, true); // the tail of a note goes on
+    play (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 80), 0.2f);
+    for (const auto& e : voices) check (e, true);
+    check (effect, true);
+    CHECK_NEAR (control (*editor, oscParam (0, OscVolume)).getModulation().high, 0.2f, 1.0e-3f);
+    for (const int still : { oscParam (0, OscDetune), filterParam (0, FltReso), filterCtrlParam (FcCutoff) })
+        CHECK (control (*editor, still).getModulation().high <= 0.0f && control (*editor, still).getModulation().low >= 0.0f);
+    play (juce::MidiMessage::noteOff (1, 48), 2.0f);
+    for (const auto& e : voices) check (e, false);
+    check (effect, true);
+}
+
+TEST_CASE ("editor: a knob is drawn again only when its modulation has moved")
+{
+    struct Counter : juce::CachedComponentImage
+    {
+        explicit Counter (int& n) : count (n) {}
+        void paint (juce::Graphics&) override {}
+        bool invalidateAll() override { ++count; return true; }
+        bool invalidate (const juce::Rectangle<int>&) override { ++count; return true; }
+        void releaseResources() override {}
+        int& count;
+    };
+    MigueloProcessor synth;
+    synth.prepareToPlay (48000.0, 256);
+    const Window editor (synth);
+    int still = 0, moving = 0;
+    control (*editor, oscParam (0, OscVolume)).setCachedComponentImage (new Counter (still));
+    control (*editor, oscParam (0, OscPan)).setCachedComponentImage (new Counter (moving));
+    synth.setValue (miscParam (0, MiscSource), (float) ModSource::Velocity);
+    synth.setValue (miscParam (0, MiscDest1), (float) ModDest::VolumeA);
+    synth.setValue (miscParam (0, MiscAmount1), 50.0f);
+    synth.setValue (lfoParam (0, LfoDest1), (float) ModDest::PanA);
+    synth.setValue (lfoParam (0, LfoAmount1), 50.0f);
+
+    juce::AudioBuffer<float> audio (2, 800);
+    juce::MidiBuffer midi (juce::MidiMessage::noteOn (1, 48, 0.8f));
+    for (int frame = 0; frame < 60; ++frame)
+    {
+        if (frame == 10) still = moving = 0;
+        synth.processBlock (audio, midi);
+        midi.clear();
+        editor->advance (1.0f / 60.0f);
+    }
+    CHECK (still == 0);
+    CHECK (moving > 40);
+}
+
+TEST_CASE ("editor: the menu of a control connects what the mouse can, and changes and removes it")
+{
+    MigueloProcessor synth;
+    const Window editor (synth);
+    auto& volume = control (*editor, oscParam (0, OscVolume));
+    const auto connections = [&] { return connectionsTo (ModDest::VolumeA, allValues (synth)); };
+    const auto before = allValues (synth);
+
+    CHECK (choose (subMenu (volume.makeMenu(), "Modulate Volume A (A1 and A2) with"), "Key Track"));
+    REQUIRE (connections().size() == 1);
+    CHECK (connections()[0].source == ModSource::KeyTrack && connections()[0].sourceParam >= 0);
+    CHECK (isTicked (subMenu (volume.makeMenu(), "Modulate Volume A (A1 and A2) with"), "Key Track"));
+    CHECK (! isTicked (subMenu (volume.makeMenu(), "Modulate Volume AB (all oscillators) with"), "Key Track"));
+
+    const auto entry = juce::String (describe (connections()[0]));
+    CHECK (choose (subMenu (volume.makeMenu(), entry), "Change the amount..."));
+    juce::TextEditor* field = nullptr;
+    forEach<juce::TextEditor> (*editor, [&] (juce::TextEditor& t) { if (t.getTitle().contains ("Amount")) field = &t; });
+    REQUIRE (field != nullptr);
+    CHECK (editor->getLocalArea (field, field->getLocalBounds()).intersects (editor->getLocalArea (&volume, volume.getLocalBounds()))); // not at the other end of the window
+   #if JUCE_LINUX || JUCE_BSD
+    field->setText ("-40");
+    field->onReturnKey(); // takes effect with one of the next messages
+    for (int i = 0; i < 100 && juce::detail::dispatchNextMessageOnSystemQueue (true); ++i) {}
+    CHECK_NEAR (connections()[0].amount, -40.0f, 1.0e-3f);
+    CHECK (! choose (subMenu (volume.makeMenu(), entry), "Remove")); // it has another name now
+   #endif
+    CHECK (choose (subMenu (volume.makeMenu(), describe (connections()[0])), "Remove"));
+    CHECK (allValues (synth) == before);
+
+    // Main has nothing that could be modulated
+    const auto ofMain = control (*editor, mixerParam (MixMain)).makeMenu();
+    for (juce::PopupMenu::MenuItemIterator it (ofMain); it.next();) CHECK (! it.getItem().text.startsWith ("Modulate"));
+
+    // With every place taken, only what is there already can be chosen
+    for (int i = 0; i < 2; ++i)
+        for (const int dest : { lfoParam (i, LfoDest1), lfoParam (i, LfoDest2), modEnvParam (i, MenvDest1), modEnvParam (i, MenvDest2) }) synth.setValue (dest, (float) ModDest::PanB);
+    for (int i = 0; i < kNumMiscSlots; ++i)
+    {
+        synth.setValue (miscParam (i, MiscSource), (float) (i == 0 ? ModSource::ModWheel : ModSource::Aftertouch));
+        for (const int d : { MiscDest1, MiscDest2 }) synth.setValue (miscParam (i, d), (float) ModDest::VolumeA);
+        synth.setValue (miscParam (i, MiscAmount1), 10.0f);
+    }
+    const auto full = allValues (synth);
+    const auto sources = subMenu (volume.makeMenu(), "Modulate Volume A (A1 and A2) with");
+    CHECK (! choose (sources, "LFO 1") && ! choose (sources, "Velocity"));
+    CHECK (choose (sources, "Mod Wheel") && isTicked (sources, "Mod Wheel"));
+    TitleDrag drag (*editor, lfoParam (0, LfoGain));
+    drag.to (volume);
+    drag.letGo();
+    CHECK (allValues (synth) == full);
 }
 
 TEST_CASE ("editor: a module is copied with everything that belongs to it, and with nothing else")

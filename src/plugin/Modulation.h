@@ -42,6 +42,10 @@ ModDest forBothParts (ModDest);
 /** Is what goes to `set` felt at `dest`? The same one, or that for both parts. */
 bool reaches (ModDest set, ModDest dest);
 
+/** The names in the lists. */
+const std::string& nameOf (ModSource);
+const std::string& nameOf (ModDest);
+
 /** "Volume A (A1 and A2)": the name in the lists, and whom it moves where that is not plain to see. */
 std::string describe (ModDest);
 
@@ -54,6 +58,9 @@ struct ModConnection
     int sourceParam = -1;                   // of a row of the matrix; an LFO and an envelope have places of their own
     int destParam = -1, amountParam = -1;
 };
+
+/** "LFO 1 > Cutoff AB, +25.0 %" */
+std::string describe (const ModConnection&);
 
 /** Everything with a source that is felt at a destination, amounts of 0 included, in the order of the parameter table. */
 std::vector<ModConnection> connectionsTo (ModDest, const ParamValues&);

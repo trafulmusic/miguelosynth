@@ -67,7 +67,7 @@ void ReadOut::show (const juce::String& n, const juce::String& v, juce::Colour c
 
 void ReadOut::advance (float dt)
 {
-    if (remaining <= 0.0f) return;
+    if (getAlpha() <= 0.0f) return;
     remaining -= dt;
     setAlpha (juce::jlimit (0.0f, 1.0f, remaining * 5.0f));
 }
@@ -129,6 +129,7 @@ MigueloEditor::MigueloEditor (MigueloProcessor& p)
       lfos { LfoPanel { context, 0 }, LfoPanel { context, 1 } },
       misc (context), fx (context), filterCtrl (context), mixer (context), performance (context),
       browser (context, [this] { setBrowserOpen (false); }),
+      modulation (context, fx, [this] (const juce::String& text, float seconds) { readOut.show (text, {}, colours::mod, seconds); }),
       linkWatcher (p, { kAmpLinkParam }, [this] { showPanels(); })
 {
     const float saved = synth.editorScale.load(); // read these before anything here changes the size
@@ -172,6 +173,7 @@ MigueloEditor::MigueloEditor (MigueloProcessor& p)
     browser.setBounds (kBrowser);
     place (stage, kStage);
     place (readOut, {});
+    place (modulation, { 0, 0, kBaseWidth, kBaseHeight });
     content.addChildComponent (about);
     about.setBounds (0, 0, kBaseWidth, kBaseHeight);
 
@@ -244,6 +246,7 @@ void MigueloEditor::advance (float dt)
     stage.advance (analyser.analyse (telemetry, values.data(), synth.getSampleRate(), dt), dt);
     readOut.advance (dt);
     header.advance (telemetry);
+    modulation.advance (values, telemetry, dt);
     fx.advance (telemetry);
     performance.advance (telemetry);
     mixer.meter.advance (telemetry.takePeakL(), telemetry.takePeakR(), dt);
@@ -330,7 +333,7 @@ void MigueloEditor::showMenu()
                              safe->synth.setValue (qualityParam, (float) i);
                          });
     quality.addSeparator();
-    quality.addItem ("Always Ultra when exporting", true, synth.isExportUltra(), [safe] { if (safe) safe->synth.setExportUltra (! safe->synth.isExportUltra()); });
+    quality.addItem ("Ultra when exporting", true, synth.isExportUltra(), [safe] { if (safe) safe->synth.setExportUltra (! safe->synth.isExportUltra()); });
     menu.addSubMenu ("Quality (oversampling)", quality);
 
     for (int percent : { 50, 75, 100, 125, 150, 200, 250 })

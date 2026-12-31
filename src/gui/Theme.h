@@ -50,6 +50,8 @@ void drawPanel (juce::Graphics&, juce::Rectangle<float>);
 void drawWell (juce::Graphics&, juce::Rectangle<float>, float cornerSize = 8.0f);
 /** A module title: ink lettering on an accent-coloured pill. Returns the pill's bounds. */
 juce::Rectangle<float> drawTitlePill (juce::Graphics&, const juce::String&, juce::Point<float> topLeft, juce::Colour accent, float height = 18.0f);
+/** Those bounds, without drawing anything. */
+juce::Rectangle<float> getTitlePill (const juce::String&, juce::Point<float> topLeft, float height = 18.0f);
 
 /** Fills the rectangle, which should be a little higher than wide. */
 void drawPadlock (juce::Graphics&, juce::Rectangle<float>, juce::Colour);

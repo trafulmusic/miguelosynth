@@ -9,6 +9,7 @@ namespace
 constexpr float kArcStart = -juce::MathConstants<float>::pi * 0.75f;
 constexpr float kArcEnd = juce::MathConstants<float>::pi * 0.75f;
 constexpr float kFineFactor = 0.1f;
+constexpr float kBeyond = 0.05f; // so far an arc goes on where modulation goes past the end
 
 /** Lets screen readers read and change a parameter. */
 class ParamValueInterface : public juce::AccessibilityValueInterface
@@ -33,6 +34,13 @@ private:
     std::function<void (float)> set;
 };
 } // namespace
+
+ParamValues GuiContext::getValues() const
+{
+    ParamValues values;
+    for (int i = 0; i < kNumParams; ++i) values[(size_t) i] = processor.getValue (i);
+    return values;
+}
 
 //==============================================================================
 ParamControl::ParamControl (GuiContext& c, int paramIndex, juce::Colour accentColour)
@@ -187,6 +195,7 @@ juce::PopupMenu ParamControl::makeMenu()
         menu.addItem ("Type a value...", [safe] { if (safe) safe->typeValue(); });
     menu.addItem ("Reset to default", [safe] { if (safe) safe->setValueAsGesture (safe->getInfo().def); });
     menu.addSeparator();
+    if (const auto dest = destinationOf (index); dest != ModDest::None) { addModulation (menu, dest); menu.addSeparator(); }
     menu.addItem ("MIDI Learn", [safe]
     {
         if (safe == nullptr) return;
@@ -232,12 +241,57 @@ juce::PopupMenu ParamControl::makeMenu()
     return menu;
 }
 
+/** Everything that dragging the title of a source can do, for those who do not use the mouse. */
+void ParamControl::addModulation (juce::PopupMenu& menu, ModDest dest)
+{
+    juce::Component::SafePointer<ParamControl> safe (this);
+    const auto values = context.getValues();
+    auto addSources = [&] (ModDest to)
+    {
+        juce::PopupMenu sources;
+        for (int i = 1; i < (int) ModSource::Count; ++i)
+        {
+            const auto kind = offerConnection ((ModSource) i, to, values).kind;
+            sources.addItem (juce::String (nameOf ((ModSource) i)), kind != ModOffer::NoPlace, kind == ModOffer::Existing,
+                             [safe, i, to] { if (safe && safe->context.connect) safe->context.connect ((ModSource) i, to); });
+        }
+        menu.addSubMenu ("Modulate " + juce::String (describe (to)) + " with", sources);
+    };
+    addSources (dest);
+    if (const auto both = forBothParts (dest); both != ModDest::None && both != dest) addSources (both);
+
+    for (const auto& c : connectionsTo (dest, values))
+    {
+        juce::PopupMenu one;
+        one.addItem ("Change the amount...", [safe, c]
+        {
+            if (safe == nullptr) return;
+            for (auto* other : safe->context.controls)
+                if (other->getParamIndex() == c.amountParam) { other->typeValue (safe); return; }
+        });
+        one.addItem ("Remove", [safe, c] { if (safe) safe->removeConnection (c); });
+        menu.addSubMenu (juce::String (describe (c)), one);
+    }
+}
+
+void ParamControl::removeConnection (const ModConnection& c)
+{
+    const auto changes = changesToRemove (c, context.getValues());
+    if (changes.empty()) return;
+    auto& undo = context.processor.getUndoManager();
+    undo.beginNewTransaction();
+    for (const auto& [param, newValue] : changes) context.processor.setValue (param, newValue);
+    undo.beginNewTransaction();
+    if (context.onMessage) context.onMessage (juce::String (nameOf (c.source) + " > " + nameOf (c.dest)) + " removed");
+}
+
 void ParamControl::showMenu() { makeMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withParentComponent (context.menuParent)); }
 
-void ParamControl::typeValue()
+void ParamControl::typeValue (juce::Component* over)
 {
     auto* top = context.menuParent; // so that the field is as big as everything else
     if (top == nullptr) return;
+    if (over == nullptr) over = this;
 
     valueEditor = std::make_unique<juce::TextEditor>();
     valueEditor->setFont (getFont (FontWeight::SemiBold, 15.0f));
@@ -245,7 +299,7 @@ void ParamControl::typeValue()
     valueEditor->setText (getValueText(), false);
     valueEditor->setTitle (getTitle());
     top->addAndMakeVisible (*valueEditor);
-    valueEditor->setBounds (top->getLocalArea (this, getLocalBounds()).withSizeKeepingCentre (92, 26).constrainedWithin (top->getLocalBounds()));
+    valueEditor->setBounds (top->getLocalArea (over, over->getLocalBounds()).withSizeKeepingCentre (92, 26).constrainedWithin (top->getLocalBounds()));
     valueEditor->grabKeyboardFocus();
     valueEditor->selectAll();
 
@@ -275,8 +329,46 @@ juce::Rectangle<float> ParamControl::placeForLock() const
     return juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) getWidth() - 4.0f, 4.5f });
 }
 
+void ParamControl::showModulation (const Modulation& m)
+{
+    const float visible = 0.5f / juce::jmax (1.0f, lengthOfWay() * pixels); // half a pixel
+    auto moved = [visible] (float a, float b) { return std::abs (a - b) >= visible; };
+    const bool wasModulated = isModulated();
+    if ((m.low < m.high) != wasModulated || moved (m.low, modulation.low) || moved (m.high, modulation.high))
+    {
+        modulation = m;
+        repaint();
+    }
+    else if (wasModulated && (m.isHeard != modulation.isHeard || (m.isHeard && moved (m.now, modulation.now))))
+    {
+        // Only the dot has moved, and there can be many of them
+        if (modulation.isHeard) repaint (placeForDot().expanded (1.0f).getSmallestIntegerContainer());
+        modulation.now = m.now;
+        modulation.isHeard = m.isHeard;
+        if (modulation.isHeard) repaint (placeForDot().expanded (1.0f).getSmallestIntegerContainer());
+    }
+}
+
+void ParamControl::drawDot (juce::Graphics& g) const
+{
+    if (! isModulated() || ! modulation.isHeard) return;
+    const auto place = placeForDot();
+    g.setColour (colours::inkDark);
+    g.fillEllipse (place);
+    g.setColour (colours::cream);
+    g.fillEllipse (place.reduced (1.0f));
+}
+
+juce::Path ParamControl::getOutline() const
+{
+    juce::Path p;
+    p.addRoundedRectangle (getLocalBounds().toFloat().expanded (1.0f), 7.0f);
+    return p;
+}
+
 void ParamControl::paintOverChildren (juce::Graphics& g)
 {
+    pixels = g.getInternalContext().getPhysicalPixelScaleFactor();
     if (! locked) return;
     const auto place = placeForLock();
     const auto padlock = place.withSizeKeepingCentre (place.getWidth(), 1.2f * place.getHeight());
@@ -295,11 +387,48 @@ std::unique_ptr<juce::AccessibilityHandler> ParamControl::createAccessibilityHan
 }
 
 //==============================================================================
+Knob::Knob (GuiContext& c, int paramIndex, juce::Colour accentColour)
+    : ParamControl (c, paramIndex, accentColour),
+      hasModulationArc (knobTravel (destinationOf (paramIndex)) > 0.0f && forBothParts (destinationOf (paramIndex)) != destinationOf (paramIndex)), // what comes from both shows on the knobs of A and B
+      goesRound (destinationOf (paramIndex) == ModDest::PhaseA || destinationOf (paramIndex) == ModDest::PhaseB)
+{
+}
+
 juce::Rectangle<float> Knob::getRing() const
 {
     const auto area = getLocalBounds().toFloat().withTrimmedBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
     const float size = juce::jmin (area.getWidth(), area.getHeight());
     return area.withSizeKeepingCentre (size, size);
+}
+
+Knob::Arc Knob::getValueArc() const
+{
+    const float size = getRing().getWidth(), width = juce::jmax (2.2f, size * 0.065f);
+    return { size * 0.5f - width * 0.5f - 0.5f, width };
+}
+
+Knob::Arc Knob::getModulationArc() const
+{
+    const auto outer = getValueArc();
+    const float width = juce::jmax (1.7f, getRing().getWidth() * 0.045f);
+    return { outer.radius - 0.5f * outer.width - 0.6f - 0.5f * width, width };
+}
+
+float Knob::lengthOfWay() const { return hasModulationArc ? getModulationArc().radius * (kArcEnd - kArcStart) : 0.0f; }
+
+juce::Rectangle<float> Knob::placeForDot() const
+{
+    float at = getPosition() + getModulation().now;
+    at = goesRound ? at - std::floor (at) : juce::jlimit (-kBeyond, 1.0f + kBeyond, at);
+    const float size = 2.0f * juce::jmax (2.0f, getRing().getWidth() * 0.045f) + 2.0f; // with its rim
+    return juce::Rectangle<float> (size, size).withCentre (getRing().getCentre().getPointOnCircumference (getModulationArc().radius, kArcStart + at * (kArcEnd - kArcStart)));
+}
+
+juce::Path Knob::getOutline() const
+{
+    juce::Path p;
+    p.addEllipse (getRing().expanded (1.0f));
+    return p;
 }
 
 /** In the gap at the bottom of the ring. */
@@ -316,28 +445,36 @@ void Knob::paint (juce::Graphics& g)
     const auto captionArea = getLocalBounds().toFloat().removeFromBottom (caption.isEmpty() ? 0.0f : (float) kCaptionHeight);
     const float size = getRing().getWidth();
     const auto centre = getRing().getCentre();
+    const float pos = getPosition(), origin = getInfo().min < 0.0f ? valueToNormalised (getInfo(), 0.0f) : 0.0f;
 
-    const float stroke = juce::jmax (2.2f, size * 0.065f);
-    const float ring = size * 0.5f - stroke * 0.5f - 0.5f;
-    const float pos = getPosition();
-    const float angle = kArcStart + pos * (kArcEnd - kArcStart);
-    const auto style = juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-
-    juce::Path track;
-    track.addCentredArc (centre.x, centre.y, ring, ring, 0.0f, kArcStart, kArcEnd, true);
-    g.setColour (colours::inkLight);
-    g.strokePath (track, style);
-
-    const float origin = getInfo().min < 0.0f ? kArcStart + valueToNormalised (getInfo(), 0.0f) * (kArcEnd - kArcStart) : kArcStart;
-    if (std::abs (angle - origin) > 0.02f)
+    auto draw = [&g, centre] (const Arc& arc, float from, float to, juce::Colour colour)
     {
-        juce::Path arc;
-        arc.addCentredArc (centre.x, centre.y, ring, ring, 0.0f, juce::jmin (origin, angle), juce::jmax (origin, angle), true);
-        g.setColour (hot ? accent.brighter (0.25f) : accent);
-        g.strokePath (arc, style);
-    }
+        juce::Path p;
+        p.addCentredArc (centre.x, centre.y, arc.radius, arc.radius, 0.0f, kArcStart + from * (kArcEnd - kArcStart), kArcStart + to * (kArcEnd - kArcStart), true);
+        g.setColour (colour);
+        g.strokePath (p, juce::PathStrokeType (arc.width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    };
+    const auto ring = getValueArc();
+    draw (ring, 0.0f, 1.0f, colours::inkLight);
+    if (std::abs (pos - origin) > 0.004f) draw (ring, juce::jmin (origin, pos), juce::jmax (origin, pos), hot ? accent.brighter (0.25f) : accent);
 
-    drawBananaSlice (g, centre, ring - stroke * 1.35f, angle, hot ? 1.06f : 1.0f);
+    float slice = ring.radius - ring.width * 1.35f;
+    if (hasModulationArc)
+    {
+        const auto inner = getModulationArc();
+        slice = inner.radius - 0.5f * inner.width - 0.6f; // also without modulation, so that nothing jumps when it comes
+        const float low = pos + getModulation().low, high = pos + getModulation().high;
+        if (isModulated() && ! goesRound)
+            draw (inner, juce::jlimit (-kBeyond, 1.0f + kBeyond, low), juce::jlimit (-kBeyond, 1.0f + kBeyond, high), modulationColour());
+        else if (isModulated())
+        {
+            const float from = low - std::floor (low), to = from + juce::jmin (1.0f, high - low);
+            draw (inner, from, juce::jmin (1.0f, to), modulationColour());
+            if (to > 1.0f) draw (inner, 0.0f, to - 1.0f, modulationColour());
+        }
+    }
+    drawBananaSlice (g, centre, slice, kArcStart + pos * (kArcEnd - kArcStart), hot ? 1.06f : 1.0f);
+    if (hasModulationArc) drawDot (g);
 
     if (caption.isNotEmpty())
         drawLabel (g, hot ? getValueText() : caption, captionArea.expanded (6.0f, 0.0f), hot ? FontWeight::SemiBold : FontWeight::Medium,
@@ -383,6 +520,29 @@ ValueBox::ValueBox (GuiContext& c, int paramIndex, juce::Colour accentColour) : 
     if (p.type != ParamType::Float) pixelsForFullRange = juce::jlimit (60.0f, 260.0f, 7.0f * (p.max - p.min));
 }
 
+juce::Rectangle<float> ValueBox::getBox() const
+{
+    const auto area = getLocalBounds().toFloat();
+    if (caption.isEmpty()) return area;
+    return captionOnLeft ? area.withTrimmedLeft ((float) captionSize) : area.withTrimmedTop ((float) captionSize);
+}
+
+juce::Path ValueBox::getOutline() const
+{
+    juce::Path p;
+    p.addRoundedRectangle (getBox().expanded (1.0f), 8.0f);
+    return p;
+}
+
+float ValueBox::lengthOfWay() const { return 0.5f * getBox().getWidth() - 6.0f; }
+
+juce::Point<float> ValueBox::placeOnLine (float amount) const
+{
+    return { getBox().getCentreX() + lengthOfWay() * juce::jlimit (-1.0f, 1.0f, amount), getBox().getBottom() - 3.0f };
+}
+
+juce::Rectangle<float> ValueBox::placeForDot() const { return juce::Rectangle<float> (6.0f, 6.0f).withCentre (placeOnLine (getModulation().now)); }
+
 void ValueBox::paint (juce::Graphics& g)
 {
     const bool hot = isBeingEdited() || isMouseOver();
@@ -392,6 +552,12 @@ void ValueBox::paint (juce::Graphics& g)
                    FontWeight::Medium, 11.0f, colours::creamDim, captionOnLeft ? juce::Justification::centredLeft : juce::Justification::centred);
 
     drawWell (g, area, juce::jmin (7.0f, area.getHeight() * 0.4f));
+    if (isModulated())
+    {
+        g.setColour (modulationColour());
+        g.drawLine ({ placeOnLine (getModulation().low), placeOnLine (getModulation().high) }, 2.0f);
+        drawDot (g);
+    }
     if (hot)
     {
         g.setColour (accent.withAlpha (0.7f));

@@ -170,14 +170,22 @@ bool reaches (ModDest set, ModDest dest)
     return set != ModDest::None && (set == dest || set == forBothParts (dest));
 }
 
+const std::string& nameOf (ModSource source) { return paramInfo (miscParam (0, MiscSource)).choices[(size_t) source]; }
+const std::string& nameOf (ModDest dest)     { return paramInfo (miscParam (0, MiscDest1)).choices[(size_t) dest]; }
+
 std::string describe (ModDest dest)
 {
-    const auto& name = paramInfo (miscParam (0, MiscDest1)).choices[(size_t) dest];
+    const auto& name = nameOf (dest);
     const auto both = forBothParts (dest);
     if (both == ModDest::None) return name;
     if (both == ModDest::MixAB) return dest == both ? name + " (both parts)" : name;
     if (both == ModDest::CutoffAB || both == ModDest::ResoAB) return dest == both ? name + " (both filters)" : name;
     return name + (dest == both ? " (all oscillators)" : (int) both - (int) dest == 2 ? " (A1 and A2)" : " (B1 and B2)");
+}
+
+std::string describe (const ModConnection& c)
+{
+    return nameOf (c.source) + " > " + nameOf (c.dest) + ", " + valueToText (paramInfo (miscParam (0, MiscAmount1)), c.amount);
 }
 
 //==============================================================================

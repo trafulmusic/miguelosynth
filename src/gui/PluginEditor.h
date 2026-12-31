@@ -8,6 +8,7 @@
 
 #include "FxPanel.h"
 #include "HeaderBar.h"
+#include "ModulationLayer.h"
 #include "PresetBrowser.h"
 #include "character/MigueloStage.h"
 
@@ -110,11 +111,12 @@ private:
     MixerPanel mixer;
     PerformancePanel performance;
     PresetBrowser browser;
+    ModulationLayer modulation;
     AboutBox about;
     juce::TooltipWindow tooltips { &content, 800 };
 
     SoundAnalyser analyser;
-    std::array<float, (size_t) kNumParams> values {};
+    ParamValues values {};
     juce::Image peel; // the background at the current pixel size
     double lastFrame = 0.0;
     juce::ScopedMessageBox box; // goes away with the window

@@ -8,9 +8,31 @@ namespace miguelo
 {
 namespace
 {
+constexpr juce::Point<float> kTitlePlace { 9.0f, 8.0f };
+
 juce::Colour partColour (int part) { return part == 0 ? colours::partA : colours::partB; }
 juce::String partName (int part)   { return part == 0 ? "A" : "B"; }
 } // namespace
+
+//==============================================================================
+SourceHandle::SourceHandle (GuiContext& c, ModSource s, juce::Colour a) : context (c), source (s), colour (a)
+{
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    setRepaintsOnMouseActivity (true);
+    setTooltip ("Drag it onto a knob to modulate that. With Shift, in both parts");
+    setAccessible (false); // the menus of the controls do the same
+}
+
+void SourceHandle::setText (const juce::String& t, juce::Point<float> topLeft)
+{
+    text = t;
+    setBounds (getTitlePill (text, topLeft).getSmallestIntegerContainer());
+}
+
+void SourceHandle::paint (juce::Graphics& g)
+{
+    if (isMouseOverOrDragging()) drawTitlePill (g, text, {}, colour.brighter (0.5f));
+}
 
 //==============================================================================
 Panel::Panel (GuiContext& c, const juce::String& t, juce::Colour a) : context (c), accent (a), title (t) {}
@@ -25,12 +47,21 @@ void Panel::own (std::unique_ptr<juce::Component> c, juce::Rectangle<int> bounds
 void Panel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat().withTrimmedBottom (3.0f));
-    if (title.isNotEmpty()) drawTitlePill (g, title, { 9.0f, 8.0f }, accent);
+    if (title.isNotEmpty()) drawTitlePill (g, title, kTitlePlace, accent);
 }
 
 void Panel::setTitle (const juce::String& text)
 {
-    if (std::exchange (title, text) != text) repaint();
+    if (std::exchange (title, text) == text) return;
+    if (handle != nullptr) handle->setText (text, kTitlePlace);
+    repaint();
+}
+
+void Panel::makeSource (ModSource source)
+{
+    handle = std::make_unique<SourceHandle> (context, source, accent);
+    handle->setText (title, kTitlePlace);
+    addAndMakeVisible (*handle);
 }
 
 void Panel::addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name, int oneMore)
@@ -127,6 +158,7 @@ FilterPanel::FilterPanel (GuiContext& c, int part) : Panel (c, "FILTER " + partN
 //==============================================================================
 AmpEnvPanel::AmpEnvPanel (GuiContext& c, int p) : Panel (c, "AMP ENV " + partName (p), partColour (p)), part (p)
 {
+    makeSource (part == 0 ? ModSource::AmpEnvA : ModSource::AmpEnvB);
     // At the same place for both parts, so that it stays under the mouse when the other panel takes over
     add<Switch> ({ 110, 9, 50, 16 }, kAmpLinkParam, accent).setTooltip ("One envelope for both parts: that of part A");
     own (std::make_unique<EnvelopeGraph> (c, ampEnvParam (part, AmpAttack), accent), { 10, 33, 214, 100 });
@@ -140,6 +172,7 @@ void AmpEnvPanel::showAsLinked (bool linked) { setTitle ("AMP ENV " + (linked ? 
 ModEnvPanel::ModEnvPanel (GuiContext& c, int env) : Panel (c, "MOD ENV " + juce::String (env + 1), colours::mod)
 {
     auto id = [env] (int p) { return modEnvParam (env, p); };
+    makeSource (env == 0 ? ModSource::ModEnv1 : ModSource::ModEnv2);
     for (int i = 0; i < 4; ++i) add<Fader> ({ 9 + i * 21, 28, 20, 83 }, id (MenvAttack + i), accent);
     for (int d = 0; d < 2; ++d)
     {
@@ -163,6 +196,7 @@ LfoPanel::LfoPanel (GuiContext& c, int lfo)
       })
 {
     auto id = [lfo] (int p) { return lfoParam (lfo, p); };
+    makeSource (lfo == 0 ? ModSource::Lfo1 : ModSource::Lfo2);
     add<Segments> ({ 60, 7, 76, 18 }, id (LfoTrig), juce::StringArray { "Poly", "Mono", "Free" }, accent)
         .setTooltip ("Poly: every note has its own LFO. Mono: shared, restarted by each note. Free: shared, never restarted");
     add<LfoWaveSelector> ({ 8, 31, 84, 23 }, id (LfoWaveform), accent);

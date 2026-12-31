@@ -9,6 +9,7 @@
 #pragma once
 
 #include "gui/Theme.h"
+#include "plugin/Modulation.h"
 #include "plugin/PluginProcessor.h"
 
 namespace miguelo
@@ -33,6 +34,12 @@ struct GuiContext
     std::function<void (const juce::String& name, const juce::String& value, bool editing)> onValue;
     /** A short message for the user ("Filter A copied"). */
     std::function<void (const juce::String&)> onMessage;
+    /** Connects a source of modulation to a destination, and tells the user. */
+    std::function<void (ModSource, ModDest)> connect;
+    /** The title of a source of modulation is dragged, and let go in the end (isDown false). */
+    std::function<void (ModSource, const juce::MouseEvent&, bool isDown)> onSourceDragged;
+
+    ParamValues getValues() const;
 };
 
 //==============================================================================
@@ -58,6 +65,16 @@ public:
     void showLock (bool);
     /** What the right mouse button offers. */
     juce::PopupMenu makeMenu();
+    /** Opens a field for a value, over the control itself or over another one. */
+    void typeValue (juce::Component* over = nullptr);
+
+    /** What modulation adds, as shares of the control's whole way: the least, the most, and what it is right now if a note is there to hear it. */
+    struct Modulation { float low = 0.0f, high = 0.0f, now = 0.0f; bool isHeard = false; };
+    /** Only knobs and boxes show it. Repaints what has moved so far that it can be seen. */
+    void showModulation (const Modulation&);
+    const Modulation& getModulation() const   { return modulation; }
+    /** The shape to light up, a little larger than what is drawn. */
+    virtual juce::Path getOutline() const;
 
     void mouseEnter (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -76,6 +93,12 @@ protected:
     virtual void clicked (const juce::MouseEvent&) {}
     /** A square. Default: in the top right corner. */
     virtual juce::Rectangle<float> placeForLock() const;
+    /** Where the dot is that moves with the modulation, and how long its whole way is. */
+    virtual juce::Rectangle<float> placeForDot() const { return {}; }
+    virtual float lengthOfWay() const { return 0.0f; }
+    bool isModulated() const { return modulation.low < modulation.high; }
+    juce::Colour modulationColour() const { return accent == colours::mod ? colours::cream : colours::mod; }
+    void drawDot (juce::Graphics&) const;
 
     void setPosition (float normalised);      // one step of a drag, call between begin and end
     void setValueAsGesture (float realValue); // a complete, undoable change
@@ -91,7 +114,8 @@ protected:
     float pixelsForFullRange = 180.0f;
 
 private:
-    void typeValue();
+    void addModulation (juce::PopupMenu&, ModDest);
+    void removeConnection (const ModConnection&);
 
     float value = 0.0f;
     float dragPosition = 0.0f, lastAngle = 0.0f;
@@ -99,25 +123,35 @@ private:
     juce::uint32 lastWheelTime = 0;
     juce::Point<float> lastDrag;
     bool dragging = false, locked = false;
+    Modulation modulation;
+    float pixels = 1.0f; // of the screen, per unit of the layout
     std::unique_ptr<juce::TextEditor> valueEditor;
     juce::ParameterAttachment attachment;
 };
 
 //==============================================================================
 /** Banana-slice knob with value arc and caption. The slice takes the width of the component, the
-    caption the 15 points below it. While hovered or turned the caption shows the value. */
+    caption the 15 points below it. While hovered or turned the caption shows the value.
+    What can be modulated has a second arc inside the first, for how far that goes, with a dot where it is. */
 class Knob : public ParamControl
 {
 public:
-    using ParamControl::ParamControl;
+    Knob (GuiContext&, int paramIndex, juce::Colour accent = colours::banana);
     void paint (juce::Graphics&) override;
+    juce::Path getOutline() const override;
     static constexpr int kCaptionHeight = 15;
 
 protected:
     juce::Rectangle<float> placeForLock() const override;
+    juce::Rectangle<float> placeForDot() const override;
+    float lengthOfWay() const override;
 
 private:
+    struct Arc { float radius, width; };
     juce::Rectangle<float> getRing() const;  // the square around it
+    Arc getValueArc() const;
+    Arc getModulationArc() const;
+    const bool hasModulationArc, goesRound;
 };
 
 /** Vertical fader with a thin track, for envelopes and steps. Caption underneath. */
@@ -134,13 +168,18 @@ class ValueBox : public ParamControl
 public:
     ValueBox (GuiContext&, int paramIndex, juce::Colour accent = colours::banana);
     void paint (juce::Graphics&) override;
+    juce::Path getOutline() const override;
     /** Caption to the left (true) or above the box (false). */
     void setCaptionOnLeft (bool shouldBeOnLeft, int captionWidth) { captionOnLeft = shouldBeOnLeft; captionSize = captionWidth; repaint(); }
 
 protected:
     void clicked (const juce::MouseEvent&) override;
+    juce::Rectangle<float> placeForDot() const override;
+    float lengthOfWay() const override;
 
 private:
+    juce::Rectangle<float> getBox() const;                   // without the caption
+    juce::Point<float> placeOnLine (float modulation) const; // along the lower edge, 0 in the middle
     bool captionOnLeft = false;
     int captionSize = 13;
 };
