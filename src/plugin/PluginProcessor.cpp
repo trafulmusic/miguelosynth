@@ -512,6 +512,7 @@ void MigueloProcessor::update()
 //==============================================================================
 // A song may go through version 1.0 and come back. That one takes a destination it does not have for its last one, the reverb. And what it
 // does not know in the values it writes again as it was, even next to another sound. So these values say whose they are.
+// This version may find a destination of a later one in its turn: here it is none, and it stays in the song as long as the sound does.
 namespace
 {
 juce::String nameOf (const juce::ValueTree& preset)
@@ -519,16 +520,30 @@ juce::String nameOf (const juce::ValueTree& preset)
     return preset["bank"].toString() + "/" + preset["slot"].toString() + "/" + preset["name"].toString();
 }
 
+int indexOf (const juce::ValueTree& param) { return findParam (param["id"].toString().toStdString()); }
+
+bool isOfLaterVersion (const juce::ValueTree& param)
+{
+    const int i = indexOf (param);
+    return i < 0 || ((int) param["value"] == 0 && ! ((float) param["newValue"] <= paramInfo (i).max));
+}
+
 juce::ValueTree forAnyVersion (juce::ValueTree values, const juce::ValueTree& preset)
 {
+    const bool areOfAnother = values["newValuesOf"].toString() != nameOf (preset);
     values.setProperty ("newValuesOf", nameOf (preset), nullptr);
-    for (auto param : values)
+    for (int c = values.getNumChildren(); --c >= 0;)
     {
+        auto param = values.getChild (c);
+        const int i = indexOf (param);
+        if (isOfLaterVersion (param) && ! areOfAnother) continue;
         param.removeProperty ("newValue", nullptr);
-        const int i = findParam (param["id"].toString().toStdString());
-        if (i < 0 || paramInfo (i).firstChoices == 0 || (int) param["value"] < paramInfo (i).firstChoices) continue;
-        param.setProperty ("newValue", param["value"], nullptr);
-        param.setProperty ("value", 0.0f, nullptr);
+        if (i < 0) values.removeChild (c, nullptr);
+        else if (paramInfo (i).firstChoices > 0 && (int) param["value"] >= paramInfo (i).firstChoices)
+        {
+            param.setProperty ("newValue", param["value"], nullptr);
+            param.setProperty ("value", 0.0f, nullptr);
+        }
     }
     return values;
 }
@@ -539,8 +554,11 @@ juce::ValueTree fromAnyVersion (juce::ValueTree values, const juce::ValueTree& p
     for (int c = values.getNumChildren(); --c >= 0;)
     {
         auto param = values.getChild (c);
-        if (! areOfAnother && param.hasProperty ("newValue") && (int) param["value"] == 0) param.setProperty ("value", param["newValue"], nullptr);
-        else if (areOfAnother && findParam (param["id"].toString().toStdString()) >= kNumFirstParams) values.removeChild (c, nullptr);
+        if (areOfAnother)
+        {
+            if (indexOf (param) >= kNumFirstParams) values.removeChild (c, nullptr);
+        }
+        else if (param.hasProperty ("newValue") && (int) param["value"] == 0 && ! isOfLaterVersion (param)) param.setProperty ("value", param["newValue"], nullptr);
     }
     return values;
 }

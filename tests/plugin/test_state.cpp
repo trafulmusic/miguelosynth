@@ -311,6 +311,55 @@ TEST_CASE ("plugin: a song that goes through version 1.0 comes back as it was, o
     CHECK (differences (synth, other) == 0);
 }
 
+TEST_CASE ("plugin: what a later version has added to a song stays in it as long as its sound, and is not heard here")
+{
+    MigueloProcessor synth, other;
+    synth.getPresets().loadFactoryPreset (5);
+    const int unknown = lfoParam (0, LfoDest1), known = lfoParam (1, LfoDest1);
+    const auto id = juce::String (paramInfo (unknown).id);
+    synth.setValue (unknown, (float) ModDest::None);
+    synth.setValue (known, (float) ModDest::WidthAB);
+    juce::MemoryBlock session;
+    synth.getStateInformation (session);
+    const auto read = [&] { return juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize()); };
+    const auto xml = read();
+    xml->setAttribute ("version", 3);
+    auto* values = xml->getChildByName ("MigueloSynth");
+    REQUIRE (values != nullptr);
+    values->getChildByAttribute ("id", id)->setAttribute ("newValue", (int) ModDest::Count);
+    auto* added = values->createNewChildElement ("PARAM");
+    added->setAttribute ("id", "of_a_later_version");
+    added->setAttribute ("value", 50.0);
+    juce::AudioProcessor::copyXmlToBinary (*xml, session);
+
+    const auto isStillThere = [&]
+    {
+        const auto saved = read();
+        const auto* all = saved->getChildByName ("MigueloSynth");
+        const auto* param = all->getChildByAttribute ("id", "of_a_later_version");
+        const auto* dest = all->getChildByAttribute ("id", id);
+        const bool isThere = param != nullptr;
+        CHECK (dest->getIntAttribute ("newValue") == (isThere ? (int) ModDest::Count : 0));
+        CHECK (! isThere || juce::exactlyEqual (param->getDoubleAttribute ("value"), 50.0));
+        return isThere;
+    };
+    for (int round = 0; round < 2; ++round)
+    {
+        other.getPresets().loadFactoryPreset (9);
+        other.setStateInformation (session.getData(), (int) session.getSize());
+        CHECK (differences (synth, other) == 0);
+        other.getStateInformation (session);
+        CHECK (isStillThere());
+    }
+    other.setValue (unknown, (float) ModDest::VolumeA); // somebody makes another choice
+    other.getStateInformation (session);
+    CHECK (! read()->getChildByName ("MigueloSynth")->getChildByAttribute ("id", id)->hasAttribute ("newValue"));
+    other.setValue (unknown, (float) ModDest::None);
+    other.getPresets().loadFactoryPreset (9);
+    other.getStateInformation (session);
+    CHECK (! isStillThere());
+}
+
 TEST_CASE ("plugin: whether exports are in Ultra quality belongs to the song, and version 1.0 did not do so")
 {
     MigueloProcessor synth, other;
