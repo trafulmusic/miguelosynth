@@ -116,7 +116,7 @@ const Choices& destNames()
                              "Mix A", "Mix B", "Mix AB",
                              "LFO 1 Rate", "LFO 1 Gain", "LFO 2 Rate", "LFO 2 Gain",
                              "Distort Amount", "Phaser Freq", "Delay Mix", "Reverb Mix",
-                             "Pulse Width A", "Pulse Width B", "Pulse Width AB" };
+                             "Width A", "Width B", "Width AB" };
     return c;
 }
 /** Names of count divisions; index turns a choice into its place in kTempoDivisions. */
