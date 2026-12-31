@@ -27,14 +27,14 @@ void HostAutomation::prepare (int glide) noexcept
     points.clear();
     moves.clear();
     hasTooMany = false;
-    last.fill ({ -kLongAgo, 0.0f, true });
+    last.fill ({ -kLongAgo, 0, 0.0f, true });
     now = 0;
 }
 
 void HostAutomation::add (int param, int time, float position, bool isStep) noexcept
 {
     if (param < 0 || param >= kNumParams) return; // one of the wrapper's own
-    if (points.size() < kMaxPoints) points.push_back ({ param, time, position, isStep });
+    if (points.size() < kMaxPoints) points.push_back ({ param, time, std::clamp (position, 0.0f, 1.0f), isStep });
     else                            hasTooMany = true;
 }
 
@@ -62,15 +62,17 @@ void HostAutomation::makeMoves (int numSamples) noexcept
         const int before = (int) std::max<int64_t> (latest.time - blockStart, -kLongAgo); // negative in an earlier block
         const int time = std::clamp (p.time, std::max (before, 0), numSamples - 1), distance = time - before;
         const bool isAtStart = numSamples == 1 ? latest.wasAtStart : time == 0; // a single sample is the first and the last
-        const auto previous = std::exchange (latest, { blockStart + time, p.position, isAtStart });
+        const auto previous = std::exchange (latest, { blockStart + time, distance, p.position, isAtStart });
+        const float way = std::fabs (p.position - previous.position);
 
         if (before < 0) // its first point in this block
         {
             // A host that sends one value per block, at the first sample, gets what the parameters do with it: a line across the block
             k.isOncePerBlock = previous.wasAtStart && ! k.hasLater;
-            // A VST3 host says where a line is at the end of a block. If it has not, its points are samples of a curve, like the steps of
-            // a CLAP host. They are followed by lines, each as long as the way between two samples. A step after a longer time is one.
-            k.isSampled = before < -1 && distance <= glideSamples;
+            // A VST3 host says where a line is at the end of a block, unless it is flat until the next point. Otherwise its points are samples of
+            // a curve, like the steps of a CLAP host. They come at equal distances also where that is flat, and are followed by lines, each as long
+            // as the way between two samples. A step after a longer time is one.
+            k.isSampled = before < -1 && distance <= glideSamples && (way > 0.0f || distance == previous.distance);
         }
         if (k.isOncePerBlock) continue;
 
@@ -82,7 +84,7 @@ void HostAutomation::makeMoves (int numSamples) noexcept
 
             // Lines start with a control block, so that the block is not cut into too many pieces. What is as steep as a jump, see
             // Engine::moveParam(), starts at its sample
-            if (std::fabs (p.position - previous.position) * (float) glideSamples <= (float) (m.end - m.start))
+            if (way * (float) glideSamples < (float) (m.end - m.start))
                 m.start = std::max (k.start, m.start - m.start % kControlBlock);
             k.start = m.start;
         }

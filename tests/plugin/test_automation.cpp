@@ -214,25 +214,60 @@ TEST_CASE ("automation: a jump is heard at its sample")
         }
 }
 
+TEST_CASE ("automation: the first step of all is heard at its sample, also one to the bottom")
+{
+    auto play = [] (bool hasStep)
+    {
+        Rig rig;
+        if (hasStep) rig.send (volume, { { 700, 0.0f } }, true);
+        rig.play (1024, at (0, note));
+        return rig.sound;
+    };
+    const int first = firstDifference (play (true), play (false));
+    CHECK (first >= 700 && first < 708);
+}
+
 TEST_CASE ("automation: a line goes from corner to corner, also after a while and right after a jump")
 {
-    auto play = [] (float start, const Points& points)
+    auto play = [] (float start, const Points& before, const Points& points)
     {
         Rig rig;
         rig.synth.setValue (volume, 100.0f * start);
         rig.play (1024, at (0, note));
-        rig.play (1024); // nothing happens in this block, so the host sends nothing
+        if (! before.empty()) rig.send (volume, before);
+        rig.play (1024);
         if (! points.empty()) rig.send (volume, points);
         rig.play (1024);
         rig.play (1024);
         return rig.sound;
     };
-    const auto full = play (1.0f, {}), x = play (0.2f, { { 300, 0.2f }, { 700, 0.8f }, { 701, 0.3f }, { 1001, 0.6f }, { 1023, 0.6f } });
-    for (const int t : { 250, 400, 500, 600, 801, 901, 1500 })
+    const auto full = play (1.0f, {}, {});
+    // The curve has always been flat, or only since that sample. The host says nothing more until it moves
+    for (const auto& before : { Points {}, Points { { 900, 0.2f } } })
     {
-        const double line = t < 701 ? std::max (0.2, 0.2 + 0.6 * (t - 300) / 400.0) : std::min (0.6, 0.3 + 0.3 * (t - 701) / 300.0);
-        const double glide = t < 701 ? 0.0 : 0.5 * std::max (0.0, 1.0 - (t - 701) / 576.0);
-        CHECK_NEAR (gainAt (x, full, (size_t) (2048 + t)), line + glide, 0.03);
+        const auto x = play (0.2f, before, { { 300, 0.2f }, { 700, 0.8f }, { 701, 0.3f }, { 1001, 0.6f }, { 1023, 0.6f } });
+        for (const int t : { 250, 400, 500, 600, 801, 901, 1500 })
+        {
+            const double line = t < 701 ? std::max (0.2, 0.2 + 0.6 * (t - 300) / 400.0) : std::min (0.6, 0.3 + 0.3 * (t - 701) / 300.0);
+            const double glide = t < 701 ? 0.0 : 0.5 * std::max (0.0, 1.0 - (t - 701) / 576.0);
+            CHECK_NEAR (gainAt (x, full, (size_t) (2048 + t)), line + glide, 0.03);
+        }
+    }
+}
+
+TEST_CASE ("automation: a flat part of a curve tells whether the points are its samples or the corners of its lines")
+{
+    for (const int first : { 384, 400 }) // only samples come at equal distances
+    {
+        HostAutomation automation;
+        automation.prepare (576);
+        for (const int time : { first, 448 }) automation.add (volume, time, 0.5f, false);
+        automation.makeMoves (512);
+        automation.add (volume, 0, 0.5f, false);
+        automation.add (volume, 64, 0.55f, false);
+        automation.makeMoves (512);
+        const auto& last = automation.getMoves().back();
+        CHECK (first == 384 ? last.start == 64 && last.end == 128 : last.start == 0 && last.end == 65);
     }
 }
 
@@ -374,6 +409,7 @@ TEST_CASE ("automation: a program change in an export leaves alone what is under
     const auto line = play ({}, { { 1023, 0.0f } }), split = play ({}, { { 399, 1.0f - 400.0f / 1024.0f }, { 1023, 0.0f } }, true);
     CHECK_LT (line.level, 1.0e-6); // it is on its way down
     CHECK_LT (largestDifference (line.samples, split.samples), 1.0e-5);
+    CHECK_LT (play ({}, { { 1023, -1.0e-7f } }).level, 1.0e-6); // hosts are not always exact
     CHECK_LT (play ({}, { { 599, 0.5f }, { 600, 0.0f } }).level, 1.0e-6); // this comes later
     CHECK_NEAR (play ({}, { { 199, 0.0f } }).level, half, 0.01 * half);   // and this is over, so the volume is that of the program
     CHECK_NEAR (play ({ { 524, 1.0f } }, { { 0, 0.0f }, { 10, 1.0f } }).level, half, 0.01 * half); // the same, though the first one was to take 500 samples

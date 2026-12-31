@@ -31,7 +31,7 @@ public:
 
 private:
     struct Point { int param, time; float position; bool isStep; };
-    struct Last { int64_t time; float position; bool wasAtStart; };
+    struct Last { int64_t time; int distance; float position; bool wasAtStart; };
 
     std::vector<Point> points;
     std::vector<Move> moves;
