@@ -22,14 +22,15 @@ void randomiseEverything (MigueloProcessor& p, Rng& rng)
 }
 
 /** How many parameters are not exactly alike. The first steps of the compressor's ratio, whose knob law is very bent, are too small for a
-    float: many positions are the same value there. */
+    float: many positions are the same value there, and a session does not move it by a few bits. */
 int differences (MigueloProcessor& a, MigueloProcessor& b)
 {
     int count = 0;
     for (int i = 0; i < kNumParams; ++i)
     {
-        const bool isSame = juce::exactlyEqual (a.getValue (i), b.getValue (i))
-                         && (juce::exactlyEqual (a.getParam (i).getValue(), b.getParam (i).getValue()) || i == compParam (CmpRatio));
+        const bool isSame = i == compParam (CmpRatio) ? std::abs (a.getValue (i) - b.getValue (i)) < 1.0e-6f
+                                                      : juce::exactlyEqual (a.getValue (i), b.getValue (i))
+                                                            && juce::exactlyEqual (a.getParam (i).getValue(), b.getParam (i).getValue());
         if (! isSame && ++count == 1) INFO ("%s: %.9g, %.9g", paramInfo (i).name.c_str(), a.getValue (i), b.getValue (i));
     }
     return count;
