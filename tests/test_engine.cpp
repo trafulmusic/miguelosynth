@@ -370,6 +370,56 @@ TEST_CASE ("engine: Solo plays one part only")
     }
 }
 
+TEST_CASE ("engine: while the amp envelopes are linked, part B plays the one of part A")
+{
+    struct Sound { std::vector<float> samples; double tail; };
+    auto play = [] (bool linked, float release) // of part B by its own settings
+    {
+        Rig s;
+        s[oscParam (0, OscVoices)] = 0.0f;
+        s[oscParam (2, OscVoices)] = 1.0f;
+        s[oscParam (2, OscRetrig)] = 1.0f;
+        const float slow[] { 30.0f, 200.0f, 60.0f, 150.0f }, own[] { 5.0f, 90.0f, 20.0f, release };
+        for (int q = 0; q < kAmpStride; ++q)
+        {
+            s[ampEnvParam (0, q)] = slow[q];
+            s[ampEnvParam (1, q)] = own[q];
+        }
+        s[kAmpLinkParam] = linked ? 1.0f : 0.0f;
+        s.on (57);
+        s.play (0.4);
+        s.off (57);
+        s.play (0.3);
+        return Sound { s.l, s.e->tailSeconds() };
+    };
+    const auto linked = play (true, 700.0f), other = play (true, 20.0f), own = play (false, 700.0f);
+    CHECK (rms (linked.samples) > 0.01);
+    CHECK (linked.samples == other.samples && linked.samples != own.samples); // its own settings make no difference
+    CHECK_NEAR (linked.tail, 0.15, 1.0e-3);
+    CHECK_NEAR (own.tail, 0.7, 1.0e-3);
+
+    // Both parts with the same oscillator are twice as loud all the way, not only while they are held
+    auto parts = [] (float b)
+    {
+        Rig s;
+        s[oscParam (2, OscVoices)] = 1.0f;
+        for (int o : { 0, 2 }) s[oscParam (o, OscRetrig)] = 1.0f;
+        s[ampEnvParam (0, AmpAttack)] = 40.0f;
+        s[kAmpLinkParam] = 1.0f;
+        s[mixerParam (MixPartB)] = b;
+        s.on (57);
+        s.play (0.2);
+        s.off (57);
+        s.play (0.2);
+        return s.l;
+    };
+    const auto one = parts (0.0f), two = parts (100.0f);
+    const double factor = 1.0 + 100.0 / (double) paramInfo (mixerParam (MixPartA)).def;
+    double worst = 0.0;
+    for (size_t i = 0; i < one.size(); ++i) worst = std::max (worst, std::abs (two[i] - factor * one[i]));
+    CHECK_LT (worst, 1.0e-3);
+}
+
 TEST_CASE ("engine: the arpeggiator plays the held keys in time and stops with them")
 {
     Rig s;
@@ -693,7 +743,8 @@ TEST_CASE ("engine: a switch while a note sounds does not click")
     struct Switch { int param; float to; FilterType type; };
     const Switch switches[] { { filterParam (0, FltInput), (float) FilterInput::None, FilterType::Bypass }, { filterParam (0, FltInput), (float) FilterInput::PartB, FilterType::Bypass },
                               { globalParam (GloSolo), (float) Solo::PartB, FilterType::Bypass }, { oscParam (0, OscInvert), 1.0f, FilterType::Bypass }, { oscParam (0, OscVoices), 0.0f, FilterType::Bypass },
-                              { filterParam (0, FltType), (float) FilterType::HighPass, FilterType::LowPass }, { filterParam (0, FltSlope), 0.0f, FilterType::LowPass } };
+                              { filterParam (0, FltType), (float) FilterType::HighPass, FilterType::LowPass }, { filterParam (0, FltSlope), 0.0f, FilterType::LowPass },
+                              { kAmpLinkParam, 1.0f, FilterType::Bypass } };
     for (const auto& [param, to, type] : switches)
     {
         Rig s;
@@ -704,6 +755,7 @@ TEST_CASE ("engine: a switch while a note sounds does not click")
         s[filterParam (0, FltType)] = (float) type;
         s[filterParam (0, FltSlope)] = 1.0f;
         s[filterParam (0, FltCutoff)] = 300.0f;
+        if (param == kAmpLinkParam) s[ampEnvParam (1, AmpSustain)] = 50.0f;
         s.on (45);
         s.play (0.5);
         const auto start = s.play (0.2);

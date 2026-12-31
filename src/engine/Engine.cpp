@@ -101,11 +101,12 @@ void Engine::setParams (const float* values, int samplesToNext)
     for (int i = 0; i < kNumParams; ++i)
     {
         const auto k = (size_t) i;
-        const bool moves = values[i] != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn);
+        const float value = values[sourceOf (i, values)];
+        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn);
         if (samplesToNext > 0) moved[k] = moves;
         if (! moves && ! (snap && p[k] != target[k])) continue;
         const auto& info = paramInfo (i);
-        if (const float goal = sanitiseValue (info, values[i]); std::exchange (target[k], goal) != goal)
+        if (const float goal = sanitiseValue (info, value); std::exchange (target[k], goal) != goal)
             glideLeft[k] = std::max (kGlideSeconds * (float) sampleRate, goesOn ? (float) samplesToNext : 0.0f);
 
         if (snap || info.type != ParamType::Float)

@@ -90,6 +90,14 @@ constexpr int mixerParam (int p)             { return kMixerBase + p; }
 constexpr int globalParam (int p)            { return kGlobalBase + p; }
 constexpr int oscWidthParam (int osc)        { return kWidthBase + osc; }
 
+/** The parameter whose value counts for this one: while the amp envelopes are linked, part B plays that of part A. Its own settings stay
+    as they are. */
+inline int sourceOf (int param, const float* values)
+{
+    const bool follows = values[kAmpLinkParam] >= 0.5f && param >= ampEnvParam (1, 0) && param < ampEnvParam (1, kAmpStride);
+    return follows ? param - kAmpStride : param;
+}
+
 //==============================================================================
 enum class ParamType : int { Float, Int, Bool, Choice };
 enum class Curve : int { Linear, Power, Log };
