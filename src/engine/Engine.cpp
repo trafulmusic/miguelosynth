@@ -625,6 +625,7 @@ void Engine::publishTelemetry (const float* left, const float* right, int n)
     telem.pitchBend.store (global.pitchBend, relaxed);
     telem.aftertouch.store (global.aftertouch, relaxed);
     telem.arpStep.store (arpSettings.on ? arp.currentStep() : -1, relaxed);
+    for (size_t d = 0; d < telem.modulation.size(); ++d) telem.modulation[d].store (globalMods.v[d], relaxed);
     telem.bpm.store ((float) transport.bpm, relaxed);
 }
 

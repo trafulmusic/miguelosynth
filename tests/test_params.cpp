@@ -3,6 +3,7 @@
 #include "support/MiniTest.h"
 #include "engine/Params.h"
 
+#include <array>
 #include <clocale>
 #include <cmath>
 #include <set>
@@ -51,6 +52,75 @@ TEST_CASE ("params: block addressing matches the table order")
     CHECK (is (compParam (CmpGain), "comp_gain"));
     CHECK (is (mixerParam (MixMain), "main_volume"));
     CHECK (is (globalParam (GloQuality), "quality"));
+    CHECK (is (oscWidthParam (3), "b2_width"));
+    CHECK (is (kArpSwingParam, "arp_swing"));
+    CHECK (is (kAmpLinkParam, "amp_link"));
+    CHECK (is (kExportUltraParam, "export_ultra"));
+}
+
+TEST_CASE ("params: what version 1.1 added comes last and leaves an older sound as it is")
+{
+    constexpr int first = 253; // so many had version 1.0
+    CHECK (paramInfo (first - 1).id == "quality");
+    CHECK (paramInfo (first).id == "a1_width");
+    std::array<float, (size_t) kNumParams> init;
+    getDefaultValues (init.data());
+    for (int i = first; i < kNumParams; ++i) CHECK (init[(size_t) i] == (i == kExportUltraParam ? 1.0f : 0.0f));
+}
+
+TEST_CASE ("params: every parameter of a preset belongs to one section")
+{
+    std::array<int, (size_t) kNumParams> found {};
+    for (const auto& s : paramSections())
+        for (const int i : s.params) ++found[(size_t) i];
+    for (int i = 0; i < kNumParams; ++i)
+    {
+        CHECK (found[(size_t) i] == (paramInfo (i).inPreset ? 1 : 0));
+        CHECK ((findSection (i) != nullptr) == paramInfo (i).inPreset);
+    }
+    // One oscillator can be pasted into another
+    const auto& a1 = findSection (oscParam (0, OscVolume))->params;
+    const auto& b2 = findSection (oscParam (3, OscVolume))->params;
+    CHECK (a1.size() == b2.size());
+    for (size_t i = 0; i < a1.size(); ++i) CHECK (paramInfo (a1[i]).label == paramInfo (b2[i]).label);
+    CHECK (findSection (oscWidthParam (2))->name == "Osc B1");
+    CHECK (findSection (kArpSwingParam)->name == "Arpeggiator");
+}
+
+TEST_CASE ("params: a list that has grown means the same to hosts and controllers as before")
+{
+    int grown = 0;
+    for (const auto& p : paramTable())
+    {
+        const int now = (int) p.max + 1;
+        if (p.firstChoices == 0) // everything else: just the knob
+        {
+            for (const float n : { 0.0f, 0.3f, 0.5f, 1.0f }) CHECK (hostToValue (p, n) == normalisedToValue (p, n));
+            CHECK (valueToHost (p, p.def) == valueToNormalised (p, p.def));
+            continue;
+        }
+        ++grown;
+        const int before = p.firstChoices, steps = before - 1;
+        CHECK (now > before && now < 2 * before); // there is one gap for each new entry
+
+        // Every entry has a position of its own, and the old ones that of version 1.0
+        for (int i = 0; i < now; ++i)
+        {
+            CHECK (hostToValue (p, valueToHost (p, (float) i)) == (float) i);
+            CHECK (i >= before || valueToHost (p, (float) i) == (float) i / (float) steps);
+        }
+        // What a line of automation or a controller passes on its way is what it was in 1.0, but for a narrow place in some of the gaps
+        int others = 0;
+        for (int c = 0; c < 128; ++c)
+            if (const float n = (float) c / 127.0f, value = hostToValue (p, n); value != std::round (n * (float) steps))
+            {
+                ++others;
+                CHECK (value >= (float) before);
+            }
+        CHECK (others == now - before);
+        CHECK (hostToValue (p, NAN) == 0.0f);
+    }
+    CHECK (grown == 16); // the destinations of envelopes, LFOs and matrix
 }
 
 TEST_CASE ("params: knob position and text round-trip")

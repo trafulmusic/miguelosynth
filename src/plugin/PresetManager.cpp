@@ -185,7 +185,7 @@ void PresetManager::setParameters (const Values& values)
         if (! info.inPreset) continue;
 
         auto* param = apvts.getParameter (juce::String (info.id));
-        const float target = valueToNormalised (info, values[(size_t) i]);
+        const float target = valueToHost (info, values[(size_t) i]);
         if (std::fabs (param->getValue() - target) > 1.0e-7f)
             param->setValueNotifyingHost (target);
     }

@@ -1,5 +1,6 @@
 // Miguelo Synth, copyright (C) 2026 Traful. Free software under the GNU AGPL, version 3, with the terms in COPYRIGHT.txt
 // Host parameters and session state.
+#include "plugin/ParamLocks.h"
 #include "plugin/PluginProcessor.h"
 #include "support/MiniTest.h"
 
@@ -44,16 +45,16 @@ TEST_CASE ("plugin: the host sees every parameter of the table, with the same te
         const auto check = [&] (bool ok, const char* what) { if (! ok) INFO ("%s: %s", info.name.c_str(), what); CHECK (ok); };
         names.addIfNotAlreadyThere (param.getName (100));
         check (param.getParameterID() == juce::String (info.id) && param.getName (100) == juce::String (info.name), "name");
-        check (std::abs (param.getDefaultValue() - valueToNormalised (info, info.def)) < 1.0e-5f, "default");
+        check (std::abs (param.getDefaultValue() - valueToHost (info, info.def)) < 1.0e-5f, "default");
         bool sameValue = true, sameText = true;
         for (int k = 0; k < 20; ++k)
         {
             const float n = rng.next01(), value = param.convertFrom0to1 (n);
             const auto text = param.getText (n, 128);
-            const float expected = normalisedToValue (info, n);
+            const float expected = hostToValue (info, n);
             // The first steps of a very bent knob law (the compressor's ratio) are too small for a float: there only the value counts
             sameValue = sameValue && (std::abs (value - expected) <= 1.0e-6f * std::abs (expected)
-                                      || (info.type == ParamType::Float && std::abs (valueToNormalised (info, value) - n) < 1.0e-5f));
+                                      || (info.type == ParamType::Float && std::abs (valueToHost (info, value) - n) < 1.0e-5f));
             sameText = sameText && text == juce::String::fromUTF8 (valueToText (info, value).c_str())
                                 && param.getText (param.getValueForText (text), 128) == text; // typing what is shown changes nothing
         }
@@ -62,6 +63,54 @@ TEST_CASE ("plugin: the host sees every parameter of the table, with the same te
         check (param.getText (param.getValue(), 128).length() <= 14, "long text");
     }
     CHECK (names.size() == kNumParams); // no two alike
+}
+
+TEST_CASE ("plugin: automation of a list that has grown means the same in every format")
+{
+    using P = juce::AudioProcessor;
+    constexpr int param = lfoParam (0, LfoDest1), first = 33; // so many destinations had version 1.0
+    for (const auto format : { P::wrapperType_VST3, P::wrapperType_AudioUnit, P::wrapperType_LV2, P::wrapperType_Undefined })
+    {
+        P::setTypeOfNextNewPlugin (format);
+        MigueloProcessor p;
+        P::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+        auto& dest = p.getParam (param);
+        const auto entryAt = [&dest] (float position) { return juce::roundToInt (dest.convertFrom0to1 (position)); };
+
+        // The host holds a position from 0 to 1 (VST3, CLAP), that times the last step (Audio Unit), or the number itself (LV2)
+        for (int i = 0; i < first; ++i) CHECK (entryAt ((float) i / (float) (first - 1)) == i);
+        if (format == P::wrapperType_AudioUnit) CHECK (dest.getNumSteps() == first);
+        if (format == P::wrapperType_LV2)       CHECK (dest.getNumSteps() == (int) ModDest::Count);
+        for (int i = 0; i < (int) ModDest::Count; ++i)
+        {
+            const float position = dest.convertTo0to1 ((float) i), step = position * (float) (dest.getNumSteps() - 1);
+            const auto name = juce::String (paramInfo (param).choices[(size_t) i]);
+            CHECK (entryAt (position) == i);
+            CHECK (dest.getText (position, 0) == name);
+            CHECK (dest.getAllValueStrings()[i] == name);
+            if (format == P::wrapperType_VST3) CHECK (std::abs (step - std::round (step)) < 1.0e-6f); // hosts may round to whole steps
+        }
+        CHECK (p.getParam (oscParam (0, OscWave)).getNumSteps() == (int) Wave::Count); // the others are as they were
+        p.setValue (param, (float) ModDest::WidthB);
+        CHECK (juce::roundToInt (p.getValue (param)) == (int) ModDest::WidthB);
+    }
+}
+
+TEST_CASE ("plugin: locks are kept as text")
+{
+    ParamLocks a, b;
+    a.set (oscParam (0, OscVolume), true);
+    a.set (kAmpLinkParam, true);
+    a.set (globalParam (GloQuality), true); // not part of a preset
+    CHECK (a.count() == 2);
+    CHECK (a.toText() == "a1_volume amp_link");
+    b.set (lfoParam (0, LfoRate), true);
+    b.fromText (a.toText() + " something_new quality");
+    CHECK (b.count() == 2 && b.isLocked (oscParam (0, OscVolume)) && b.isLocked (kAmpLinkParam) && ! b.isLocked (lfoParam (0, LfoRate)));
+    b.set (kAmpLinkParam, false);
+    CHECK (b.toText() == "a1_volume");
+    b.clear();
+    CHECK (b.count() == 0 && b.toText().isEmpty());
 }
 
 TEST_CASE ("plugin: a session comes back exactly, also in another instance")

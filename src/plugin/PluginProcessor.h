@@ -94,7 +94,7 @@ public:
     void setStateInformation (const void*, int) override;
 
 private:
-    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout (WrapperType);
     void timerCallback() override { update(); }
     void parameterValueChanged (int index, float position) override;
     void parameterGestureChanged (int index, bool starts) override;

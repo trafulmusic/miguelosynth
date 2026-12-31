@@ -108,6 +108,36 @@ TEST_CASE ("sylenth: refuses what it cannot read, and says why")
     CHECK (f.patches.empty());
 }
 
+TEST_CASE ("import: the lists of a file keep their entries, however long ours become")
+{
+    struct List { int raw, entries, param; };
+    const List lists[] { { sy::ArpMode, 10, arpParam (ArpModeSel) }, { sy::ArpVelocity, 5, arpParam (ArpVelocityMode) }, { sy::ArpTime, 19, arpParam (ArpDivision) },
+                         { sy::DistType, 5, distParam (DistTypeSel) }, { sy::PhaserLfoRate, 36, phaserParam (PhsDivision) },
+                         { sy::Lfo1 + sy::LfoRates, 36, lfoParam (0, LfoDivision) }, { sy::Lfo2 + sy::LfoRates, 36, lfoParam (1, LfoDivision) } };
+    for (const auto& l : lists)
+        for (int i = 0; i < l.entries; ++i)
+        {
+            auto p = blank ("List");
+            p.raw[(size_t) l.raw] = (float) i / (float) (l.entries - 1);
+            CHECK (Values (p)[l.param] == (float) i);
+        }
+}
+
+TEST_CASE ("import: what a file knows nothing about stays as in the Init patch")
+{
+    std::array<float, (size_t) kNumParams> init;
+    getDefaultValues (init.data());
+    Rng rng;
+    for (int round = 0; round < 20; ++round)
+    {
+        auto p = blank ("Anything");
+        for (auto& x : p.raw) x = rng.next01();
+        const Values v (p);
+        for (int o = 0; o < kNumOscillators; ++o) CHECK (v[oscWidthParam (o)] == 0.0f);
+        for (const int i : { kArpSwingParam, kAmpLinkParam, kExportUltraParam }) CHECK (v[i] == init[(size_t) i]);
+    }
+}
+
 TEST_CASE ("sylenth: damaged files never crash and never yield values out of range")
 {
     Rng rng;

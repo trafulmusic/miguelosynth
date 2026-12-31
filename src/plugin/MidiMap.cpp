@@ -157,7 +157,7 @@ int MidiMap::handleController (int cc, int value, float* values) noexcept
 
     const auto target = findTarget (*assignment, cc, value, [values] (int sync) { return values[sync] >= 0.5f; });
     if (target.param < 0) return -1;
-    values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
+    values[target.param] = hostToValue (paramInfo (target.param), target.position);
     moveNumber = (moveNumber + 128) & 0x3fffffff;
     pending[(size_t) cc].store (moveNumber | juce::jlimit (0, 127, value), std::memory_order_release);
     return target.param;
@@ -175,7 +175,7 @@ void MidiMap::apply (const Moves& moves, float* values) const noexcept
     for (int cc = 0; cc < 128; ++cc)
         if (const int move = moves[(size_t) cc]; move >= 0)
             if (const auto target = findTarget (*assignment, cc, move & 127, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
-                values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
+                values[target.param] = hostToValue (paramInfo (target.param), target.position);
 }
 
 void MidiMap::forgetPendingMoves() noexcept

@@ -60,7 +60,15 @@ constexpr int kDelayBase   = kReverbBase  + kRevStride;
 constexpr int kCompBase    = kDelayBase   + kDlyStride;
 constexpr int kMixerBase   = kCompBase    + kCmpStride;
 constexpr int kGlobalBase  = kMixerBase   + kMixStride;
-constexpr int kNumParams   = kGlobalBase  + kGloStride;
+
+// Hosts find their automation by the place of a parameter. So whatever a later version adds goes to the end, wherever it belongs.
+// Version 1.1:
+constexpr int kWidthBase        = kGlobalBase    + kGloStride;     // one per oscillator
+constexpr int kArpSwingParam    = kWidthBase     + kNumOscillators;
+constexpr int kAmpLinkParam     = kArpSwingParam + 1;
+constexpr int kExportUltraParam = kAmpLinkParam  + 1;
+
+constexpr int kNumParams   = kExportUltraParam + 1;
 
 constexpr int oscParam (int osc, int p)      { return kOscBase + osc * kOscStride + p; }     // osc: 0 A1, 1 A2, 2 B1, 3 B2
 constexpr int filterParam (int part, int p)  { return kFltBase + part * kFltStride + p; }    // part: 0 A, 1 B
@@ -80,6 +88,7 @@ constexpr int delayParam (int p)             { return kDelayBase + p; }
 constexpr int compParam (int p)              { return kCompBase + p; }
 constexpr int mixerParam (int p)             { return kMixerBase + p; }
 constexpr int globalParam (int p)            { return kGlobalBase + p; }
+constexpr int oscWidthParam (int osc)        { return kWidthBase + osc; }
 
 //==============================================================================
 enum class ParamType : int { Float, Int, Bool, Choice };
@@ -97,6 +106,7 @@ struct ParamInfo
     float       mid = 0.5f;                 // value at the knob's centre (Power curve only)
     bool        reversed = false;           // the knob starts at the highest value and turns towards the lowest
     std::vector<std::string> choices;       // Choice only
+    int         firstChoices = 0;           // how many of them the first version had, if there are more now: see valueToHost()
     std::string minText;                    // shown instead of the lowest value, e.g. "Off"
     bool        inPreset = true;            // false for monitoring / per-instance settings
     bool        automatable = true;
@@ -115,6 +125,12 @@ int findParam (const std::string& id);
 float normalisedToValue (const ParamInfo&, float normalised);
 float valueToNormalised (const ParamInfo&, float value);
 
+/** The same as hosts and controllers see it. It differs for lists that have grown: a song holds positions that are spread evenly over
+    the entries of the first version, and they have to go on meaning the same. So the entries that came later lie half way between two
+    of those, in their order, though on screen they are at the end. */
+float hostToValue (const ParamInfo&, float position);
+float valueToHost (const ParamInfo&, float value);
+
 /** Clamps to the legal range and snaps discrete types. NaN becomes the default. */
 float sanitiseValue (const ParamInfo&, float value);
 
@@ -126,6 +142,19 @@ float textToValue (const ParamInfo&, const std::string& text);
 void getDefaultValues (float* dest);
 
 //==============================================================================
+/** What belongs together on screen, wherever it stands in the table. */
+struct ParamSection
+{
+    std::string name;           // "Osc A1"
+    std::vector<int> params;    // two sections of the same kind have them in the same order
+};
+
+/** Every parameter of a preset is in exactly one of these. */
+const std::vector<ParamSection>& paramSections();
+/** The section of a parameter, or nullptr for those that are not part of a preset. */
+const ParamSection* findSection (int param);
+
+//==============================================================================
 // Main Volume is a fader: its gain is the square of its position, which is also what MIDI expects of CC 7.
 // Half way is -12 dB, so there is a fine grip where patches live and room for the quiet ones.
 inline float mainGain (float position) { return 1.0e-4f * position * position; }
@@ -135,7 +164,7 @@ inline float mainPosition (float gain) { return 100.0f * std::sqrt (std::max (0.
 // Modulation: what an amount of 100 % adds to its destination while the source is at 1.
 //
 //   Volume, Detune, effects     the whole range of the knob
-//   Pan                         from one end to the other
+//   Pan, Width                  from one end to the other
 //   Resonance, Mix              0.8 and 0.7 of the knob's range
 //   Pitch, Cutoff, LFO rates    ten octaves
 //   Phase                       one cycle
@@ -149,7 +178,7 @@ inline float mainPosition (float gain) { return 100.0f * std::sqrt (std::max (0.
 // 0.5 at A4 and moves by 0.1 per octave: at 100 % the cutoff follows the keyboard exactly.
 
 constexpr float kModOctaves = 10.0f;
-constexpr float kPanModDepth = 2.0f, kResoModDepth = 0.8f, kMixModDepth = 0.7f; // the knobs reach -1..1 and 0..1
+constexpr float kPanModDepth = 2.0f, kWidthModDepth = 2.0f, kResoModDepth = 0.8f, kMixModDepth = 0.7f; // the knobs reach -1..1 and 0..1
 
 /** Modulation amount (-1..1) to pitch in semitones. Quadratic, for fine control around zero:
     10 % = 1.2 semitones, 32 % = one octave, 100 % = ten octaves. */

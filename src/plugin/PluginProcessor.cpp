@@ -9,18 +9,28 @@ namespace miguelo
 namespace
 {
 
+/** How many steps a list has for the host. What a list has gained lies between its first entries (see valueToHost()), so it takes twice as
+    many. But an Audio Unit tells the host the product of position and steps, and LV2 lists the numbers themselves: both have to stay whole. */
+int numStepsOf (const ParamInfo& p, juce::AudioProcessor::WrapperType format)
+{
+    const bool isAudioUnit = format == juce::AudioProcessor::wrapperType_AudioUnit || format == juce::AudioProcessor::wrapperType_AudioUnitv3;
+    if (p.firstChoices == 0 || format == juce::AudioProcessor::wrapperType_LV2) return (int) (p.max - p.min) + 1;
+    return isAudioUnit ? p.firstChoices : 2 * p.firstChoices - 1;
+}
+
 /** The host's view of one table entry: same range, texts and knob law as in the engine. */
 class HostParameter final : public juce::RangedAudioParameter
 {
 public:
     /** The table is immutable and outlives every parameter. The number puts a parameter into its place in the list of an Audio Unit.
         Logic and GarageBand find their automation by that place: what a later version adds needs numbers above all of these. */
-    explicit HostParameter (const ParamInfo& p)
+    HostParameter (const ParamInfo& p, juce::AudioProcessor::WrapperType format)
         : RangedAudioParameter ({ p.id, 1 + (int) (&p - paramTable().data()) }, p.name, juce::AudioProcessorParameterWithIDAttributes().withAutomatable (p.automatable)),
           info (p),
+          numSteps (numStepsOf (p, format)),
           range (p.min, p.max,
-                 [&p] (float, float, float n) { return normalisedToValue (p, snap (p, n)); },
-                 [&p] (float, float, float v) { return snap (p, valueToNormalised (p, v)); },
+                 [&p] (float, float, float n) { return hostToValue (p, snap (p, n)); },
+                 [&p] (float, float, float v) { return snap (p, valueToHost (p, v)); },
                  [&p] (float, float, float v) { return sanitiseValue (p, v); }),
           position (getDefaultValue())
     {
@@ -29,7 +39,7 @@ public:
     const juce::NormalisableRange<float>& getNormalisableRange() const override { return range; }
     float getValue() const override                              { return position.load (std::memory_order_relaxed); }
     void setValue (float n) override                             { position.store (snap (info, n), std::memory_order_relaxed); }
-    float getDefaultValue() const override                       { return snap (info, valueToNormalised (info, info.def)); }
+    float getDefaultValue() const override                       { return snap (info, valueToHost (info, info.def)); }
 
     juce::String getText (float n, int maximumLength) const override
     {
@@ -40,18 +50,26 @@ public:
 
     bool isDiscrete() const override                             { return info.type != ParamType::Float; }
     bool isBoolean() const override                              { return info.type == ParamType::Bool; }
-    int getNumSteps() const override                             { return isDiscrete() ? (int) (info.max - info.min) + 1 : AudioProcessorParameter::getNumSteps(); }
+    int getNumSteps() const override                             { return isDiscrete() ? numSteps : AudioProcessorParameter::getNumSteps(); }
+    juce::StringArray getAllValueStrings() const override // LV2 lists them next to the numbers of the entries
+    {
+        juce::StringArray texts;
+        for (float v = info.min; isDiscrete() && v <= info.max; v += 1.0f) texts.add (juce::String::fromUTF8 (valueToText (info, v).c_str()));
+        return texts;
+    }
 
 private:
     /** Knobs have a million positions and lists one per entry. So a value that goes through a file or a
         text, with their rounding, comes back as exactly the same number. */
     static float snap (const ParamInfo& p, float n)
     {
-        const float steps = p.type == ParamType::Float ? 1048576.0f : p.max - p.min;
+        if (p.type != ParamType::Float) return valueToHost (p, hostToValue (p, n));
+        constexpr float steps = 1048576.0f;
         return std::round (juce::jlimit (0.0f, 1.0f, n) * steps) / steps;
     }
 
     const ParamInfo& info;
+    const int numSteps;
     const juce::NormalisableRange<float> range;
     std::atomic<float> position;
 };
@@ -59,16 +77,16 @@ private:
 } // namespace
 
 //==============================================================================
-juce::AudioProcessorValueTreeState::ParameterLayout MigueloProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout MigueloProcessor::createLayout (WrapperType format)
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    for (const auto& info : paramTable()) layout.add (std::make_unique<HostParameter> (info));
+    for (const auto& info : paramTable()) layout.add (std::make_unique<HostParameter> (info, format));
     return layout;
 }
 
 MigueloProcessor::MigueloProcessor (int factoryPreset)
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "MigueloSynth", createLayout()), // automation does not belong into the history, which is not made for several threads
+      apvts (*this, nullptr, "MigueloSynth", createLayout (wrapperType)), // automation does not belong into the history, which is not made for several threads
       presets (apvts, undoManager, [this] { return getModWheel(); }, [this] (float position) { setModWheelFromGui (position); })
 {
     for (int i = 0; i < kNumParams; ++i)
@@ -140,7 +158,7 @@ void MigueloProcessor::setValue (int index, float realValue)
 {
     auto& param = getParam (index);
     param.beginChangeGesture();
-    param.setValueNotifyingHost (valueToNormalised (paramInfo (index), realValue));
+    param.setValueNotifyingHost (valueToHost (paramInfo (index), realValue));
     param.endChangeGesture();
 }
 

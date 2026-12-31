@@ -58,6 +58,13 @@ int choice (float x, int count) { return std::clamp ((int) std::lround (x * (flo
 template <typename T, size_t count>
 T pick (const T (&list)[count], float x) { return list[choice (x, (int) count)]; }
 
+/** How long the lists of a file are, and how much of everything it holds. That never changes, while this synth may grow. */
+constexpr int kFileOscillators = 4, kFileParts = 2, kFileSteps = 16, kFileSlots = 4;
+constexpr int kFileArpModes = 10, kFileArpVelocities = 5, kFileDistTypes = 5, kFileStepDivisions = 19, kFileTempoDivisions = 36;
+static_assert (kFileOscillators <= kNumOscillators && kFileParts <= kNumParts && kFileSteps <= kNumArpSteps && kFileSlots <= kNumMiscSlots
+               && kFileArpModes <= (int) miguelo::ArpMode::Count && kFileArpVelocities <= (int) miguelo::ArpVelocity::Count
+               && kFileDistTypes <= (int) miguelo::DistType::Count && kFileStepDivisions <= kNumStepDivisions && kFileTempoDivisions <= kNumTempoDivisions);
+
 ModDest destination (float x)
 {
     const auto i = (size_t) std::lround (x * (float) kDestSteps);
@@ -95,7 +102,7 @@ bool looksRight (const uint8_t* record, size_t numValues)
         ++total;
         if (x >= 0.0f && x <= 1.0f && std::fabs (position - std::round (position)) < 0.02f) ++good;
     };
-    for (int o = 0; o < kNumOscillators; ++o)
+    for (int o = 0; o < kFileOscillators; ++o)
     {
         const int base = OscA1 + kNumOscValues * o;
         expect (base + OscVoiceCounts, 8);
@@ -105,7 +112,7 @@ bool looksRight (const uint8_t* record, size_t numValues)
         expect (base + OscRetrigs, 1);
         expect (base + OscInverted, 1);
     }
-    for (int s = 0; s < kNumArpSteps; ++s) expect (StepHolds + s, 1);
+    for (int s = 0; s < kFileSteps; ++s) expect (StepHolds + s, 1);
     for (int i = ArpOn; i < EnvLfoDests; ++i) expect (i, 1);
     for (int i = EnvLfoDests; i < SelectedPart; ++i) expect (i, kDestSteps);
     if (10 * good < 9 * total) return false;
@@ -251,7 +258,7 @@ void toParameters (const Patch& patch, float* values)
     const bool sync = isOn (SyncOn);
 
     //==== Oscillators
-    for (int o = 0; o < kNumOscillators; ++o)
+    for (int o = 0; o < kFileOscillators; ++o)
     {
         const int from = OscA1 + kNumOscValues * o;
         set (oscParam (o, OscWave), (float) pick (kWaves, x (from + OscWaves)));
@@ -270,7 +277,7 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Filters
     const float keytrack = x (CtrlKeytrack);
-    for (int f = 0; f < kNumParts; ++f)
+    for (int f = 0; f < kFileParts; ++f)
     {
         const int from = f == 0 ? FilterA : FilterB;
         const auto own = f == 0 ? FilterInput::PartA : FilterInput::PartB;
@@ -310,7 +317,7 @@ void toParameters (const Patch& patch, float* values)
         set (lfoParam (l, LfoTrig), (float) (free ? LfoTrigger::Free : LfoTrigger::Poly));
         set (lfoParam (l, LfoSync), sync && ! free);
         set (lfoParam (l, LfoRate), lfoHz (x (from + LfoRates)));
-        set (lfoParam (l, LfoDivision), (float) choice (x (from + LfoRates), kNumTempoDivisions));
+        set (lfoParam (l, LfoDivision), (float) choice (x (from + LfoRates), kFileTempoDivisions));
         set (lfoParam (l, LfoGain), percent (from + LfoGains));
         set (lfoParam (l, LfoOffset), bipolar (from + LfoOffsets));
     }
@@ -331,7 +338,7 @@ void toParameters (const Patch& patch, float* values)
         route (lfoParam (i, LfoDest1), lfoParam (i, LfoAmount1), EnvLfoDests + 4 + 2 * i, EnvLfoAmounts + 4 + 2 * i);
         route (lfoParam (i, LfoDest2), lfoParam (i, LfoAmount2), EnvLfoDests + 5 + 2 * i, EnvLfoAmounts + 5 + 2 * i);
     }
-    for (int m = 0; m < kNumMiscSlots; ++m)
+    for (int m = 0; m < kFileSlots; ++m)
     {
         set (miscParam (m, MiscSource), (float) pick (kSources, x (MiscSlots + 3 * m + 2)));
         route (miscParam (m, MiscDest1), miscParam (m, MiscAmount1), MiscDests + 2 * m, MiscSlots + 3 * m);
@@ -340,15 +347,15 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Arpeggiator
     set (arpParam (miguelo::ArpOn), isOn (ArpOn));
-    set (arpParam (ArpModeSel), (float) choice (x (ArpMode), (int) miguelo::ArpMode::Count));
+    set (arpParam (ArpModeSel), (float) choice (x (ArpMode), kFileArpModes));
     set (arpParam (ArpSync), sync);
-    set (arpParam (ArpDivision), (float) choice (x (ArpTime), kNumStepDivisions));
+    set (arpParam (ArpDivision), (float) choice (x (ArpTime), kFileStepDivisions));
     set (arpParam (ArpTimeMs), arpStepMs (x (ArpTime)));
     set (arpParam (miguelo::ArpGate), percent (ArpGate));
     set (arpParam (ArpOctaves), 1.0f + 3.0f * x (ArpOctave));
     set (arpParam (miguelo::ArpWrap), 16.0f * x (ArpWrap));
-    set (arpParam (ArpVelocityMode), (float) choice (x (ArpVelocity), (int) miguelo::ArpVelocity::Count));
-    for (int s = 0; s < kNumArpSteps; ++s)
+    set (arpParam (ArpVelocityMode), (float) choice (x (ArpVelocity), kFileArpVelocities));
+    for (int s = 0; s < kFileSteps; ++s)
     {
         set (arpStepParam (s, StepVelocity), 127.0f * x (StepVelocities + s));
         set (arpStepParam (s, StepTranspose), std::round (48.0f * x (StepTransposes + s)) - 24.0f);
@@ -357,7 +364,7 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Effects
     set (distParam (miguelo::DistOn), isOn (DistOn));
-    set (distParam (DistTypeSel), (float) choice (x (DistType), (int) miguelo::DistType::Count));
+    set (distParam (DistTypeSel), (float) choice (x (DistType), kFileDistTypes));
     set (distParam (miguelo::DistAmount), percent (DistAmount));
     set (distParam (miguelo::DistMix), percent (DistMix));
 
@@ -368,7 +375,7 @@ void toParameters (const Patch& patch, float* values)
     set (phaserParam (PhsWidth), percent (PhaserWidth));
     set (phaserParam (PhsSync), sync);
     set (phaserParam (PhsRate), lfoHz (x (PhaserLfoRate)));
-    set (phaserParam (PhsDivision), (float) choice (x (PhaserLfoRate), kNumTempoDivisions));
+    set (phaserParam (PhsDivision), (float) choice (x (PhaserLfoRate), kFileTempoDivisions));
     set (phaserParam (PhsGain), percent (PhaserLfoGain));
     set (phaserParam (PhsFeedback), percent (PhaserFeedback));
     set (phaserParam (PhsMix), percent (PhaserMix));

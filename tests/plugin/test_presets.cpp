@@ -899,7 +899,7 @@ TEST_CASE ("presets: Randomise makes sound, at a sensible level")
         const auto values = randomPatch (rng);
         thinking += juce::Time::getMillisecondCounterHiRes() - start;
         for (int i = 0; i < kNumParams; ++i)
-            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (valueToNormalised (paramInfo (i), values[(size_t) i]));
+            if (paramInfo (i).inPreset) synth.getParam (i).setValueNotifyingHost (valueToHost (paramInfo (i), values[(size_t) i]));
         synth.reset();
         float peak = 0.0f;
         for (int block = 0; block < 100; ++block) // more than a second

@@ -68,6 +68,7 @@ struct Telemetry
     std::atomic<float> aftertouch { 0.0f };        // 0..1
     std::atomic<int>   arpStep { -1 };             // 0..15, -1 idle
     std::atomic<float> lfo[2] { 0.0f, 0.0f };      // as a source: -0.5..0.5 at full gain, more with modulation or an offset; newest note
+    std::array<std::atomic<float>, (size_t) ModDest::Count> modulation {}; // what the newest note adds to each destination, in the units of ModFrame
     std::atomic<float> bpm { 120.0f };
     std::atomic<float> cpuLoad { 0.0f };           // 0..1 of the block's real-time budget, smoothed
 

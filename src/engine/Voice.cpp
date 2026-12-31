@@ -91,6 +91,7 @@ void PatchSettings::decode (const float* p)
                 case ModDest::PitchA: case ModDest::PitchB:       amount = pitchModSemitones (a); break;
                 case ModDest::CutoffA: case ModDest::CutoffB:     amount = 12.0f * kModOctaves * a; break;
                 case ModDest::PanA: case ModDest::PanB:           amount = kPanModDepth * a; break;
+                case ModDest::WidthA: case ModDest::WidthB:       amount = kWidthModDepth * a; break;
                 case ModDest::ResoA: case ModDest::ResoB:         amount = kResoModDepth * a; break;
                 case ModDest::MixA: case ModDest::MixB:           amount = kMixModDepth * a; break;
                 default: break;
@@ -98,8 +99,8 @@ void PatchSettings::decode (const float* p)
             routes[(size_t) numRoutes++] = { source, target, amount };
         };
 
-        // VolumeA, VolumeB, VolumeAB, PanA, PanB, PanAB, ... up to MixAB
-        if (d <= (int) ModDest::MixAB && (d - 1) % 3 == 2)
+        // VolumeA, VolumeB, VolumeAB, PanA, PanB, PanAB, ... up to MixAB, and Width
+        if ((d <= (int) ModDest::MixAB && (d - 1) % 3 == 2) || d == (int) ModDest::WidthAB)
         {
             push ((ModDest) (d - 2));
             push ((ModDest) (d - 1));
