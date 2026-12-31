@@ -1495,6 +1495,17 @@ TEST_CASE ("presets: no star gets lost when favourites.json is damaged or out of
     m.rescanUserFolder();
     CHECK (stars (m) == three && file.loadFileAsString() == text);
 
+    // A sound with a star keeps its name as well, or they would lose each other
+    CHECK (m.setFavourite (withComment (m, "star"), true).wasOk());
+    CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk());
+    const auto kept = m.renamePreset (withComment (m, "star"), "Foo");
+    CHECK (kept.failed() && kept.getErrorMessage() == refused.getErrorMessage());
+    CHECK (m.getPreset (withComment (m, "star")).name == "Bar");
+    CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file));
+    m.rescanUserFolder();
+    CHECK (stars (m) == three + ", star" && m.setFavourite (withComment (m, "star"), false).wasOk());
+    CHECK (stars (m) == three && file.loadFileAsString() == text);
+
     // It cannot be written: a link leads to where no file can be
     CHECK (file.moveFileTo (elsewhere));
     const auto blocked = file.getSiblingFile ("not a folder");
@@ -1511,6 +1522,24 @@ TEST_CASE ("presets: no star gets lost when favourites.json is damaged or out of
     }
     blocked.deleteFile();
     CHECK (elsewhere.moveFileTo (file));
+
+    // It can be read but not written: there is no room for the longer name of the file that would replace it
+    CHECK (m.setFavourite (withComment (m, "star"), true).wasOk());
+    const auto longName = file.getSiblingFile (juce::String::repeatedString ("x", 245) + ".json");
+    if (file.moveFileTo (longName))
+    {
+        if (longName.createSymbolicLink (file, true))
+        {
+            CHECK (m.setFavourite (3, true).failed());
+            CHECK (m.renamePreset (withComment (m, "star"), "Foo").failed());
+            CHECK (file.deleteFile());
+        }
+        CHECK (longName.moveFileTo (file));
+    }
+    m.rescanUserFolder();
+    CHECK (stars (m) == three + ", star" && m.getPreset (withComment (m, "star")).name == "Bar");
+    CHECK (m.setFavourite (withComment (m, "star"), false).wasOk());
+    CHECK (stars (m) == three && file.loadFileAsString() == text);
 
     // It is damaged: nobody knows what it said, but the user may still find out
     const auto half = text.substring (0, text.length() / 2);

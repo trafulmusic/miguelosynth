@@ -526,6 +526,8 @@ juce::Result PresetLibrary::rename (PresetInfo& preset, const juce::String& name
     if (preset.isFactory) return juce::Result::fail ("Factory presets keep their names.");
     if (name.trim().isEmpty()) return juce::Result::fail ("The preset needs a name.");
     if (name == preset.name) return juce::Result::ok();
+    if (preset.isFavourite) // or it would lose its star
+        if (const auto r = favourites.check(); r.failed()) return r;
 
     auto result = juce::Result::ok();
     if (preset.isInBankFile) // where the names need not differ

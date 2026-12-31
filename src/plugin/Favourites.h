@@ -33,6 +33,8 @@ public:
     void follow (const juce::File& fileBefore, const std::vector<Sound>& before, const juce::File& fileNow, const std::vector<Sound>& now);
     /** The plug-in has deleted a file. */
     void forget (const juce::File&);
+    /** Whether the file can be read and written. If not, a star cannot go anywhere. */
+    juce::Result check();
 
 private:
     struct Entry

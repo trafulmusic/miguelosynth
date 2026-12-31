@@ -58,6 +58,12 @@ juce::Result Favourites::save()
     return writeTextFile (favouritesFile(), PresetLibrary::toText (root));
 }
 
+juce::Result Favourites::check()
+{
+    const auto r = load();
+    return r.wasOk() ? save() : r;
+}
+
 std::vector<bool> Favourites::find (const PresetList& list)
 {
     const bool isRead = load().wasOk();
