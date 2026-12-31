@@ -341,8 +341,11 @@ void MigueloEditor::showMenu()
                              safe->synth.getUndoManager().beginNewTransaction();
                              safe->synth.setValue (qualityParam, (float) i);
                          });
-    quality.addSeparator();
-    quality.addItem ("Ultra when exporting", true, synth.isExportUltra(), [safe] { if (safe) safe->synth.setExportUltra (! safe->synth.isExportUltra()); });
+    if (! juce::JUCEApplicationBase::isStandaloneApp()) // the app does not export
+    {
+        quality.addSeparator();
+        quality.addItem ("Ultra when exporting", true, synth.isExportUltra(), [safe] { if (safe) safe->synth.setExportUltra (! safe->synth.isExportUltra()); });
+    }
     menu.addSubMenu ("Quality (oversampling)", quality);
 
     for (int percent : { 50, 75, 100, 125, 150, 200, 250 })
