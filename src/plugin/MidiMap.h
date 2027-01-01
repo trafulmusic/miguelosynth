@@ -46,6 +46,8 @@ private:
 class MidiMap
 {
 public:
+    using Parameters = std::array<juce::RangedAudioParameter*, (size_t) kNumParams>;
+
     MidiMap();
 
     //==== Audio thread. The values are those of all parameters, in real units, as the engine takes them.
@@ -66,8 +68,8 @@ public:
     void forgetPendingMoves() noexcept;
     /** The same for another sound: it does not touch what is locked, so moves of that still count. */
     void forgetPendingMoves (const ParamLocks&) noexcept;
-    /** The same for one parameter that has been moved in another way, on any thread. */
-    void forgetPendingMoves (int param) noexcept;
+    /** The same for one parameter that has been moved in another way, on any thread. What only the Sync switch tells, it tells now. */
+    void forgetPendingMoves (int param, const Parameters&) noexcept;
 
     //==== Message thread
     /** Arms learning: the next CC received AND the next control touched become a pair, in either
@@ -84,7 +86,7 @@ public:
     void resetToDefaults()                  { assignment->reset(); }
 
     /** Passes these moves from the queue on to the parameters. A timer calls this all the time. */
-    void flushToParameters (const Moves&, const std::array<juce::RangedAudioParameter*, (size_t) kNumParams>&);
+    void flushToParameters (const Moves&, const Parameters&);
     /** True on the thread that is doing so: this is not automation, either. */
     bool isFlushing() const noexcept        { return flushing.load (std::memory_order_relaxed) == juce::Thread::getCurrentThreadId(); }
 

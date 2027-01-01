@@ -52,8 +52,8 @@ public:
     juce::StringArray getProgramNames() const;       // of this page
     int getNamesVersion() const noexcept             { return namesVersion.load(); } // grows when they may be others
     void loadProgram (int program);
-    /** For exports, which cannot wait for the message thread. False if there is no such program. */
-    bool getProgramValues (int program, Values&, std::optional<float>& modWheel) const;
+    /** For exports, which cannot wait for the message thread. False if there is no such program, and nothing if nobody has read its bank yet. */
+    std::optional<bool> getProgramValues (int program, Values&, std::optional<float>& modWheel) const;
     /** The current preset has moved the wheel, and does not leave it there for the next one. */
     bool hasMovedWheel() const noexcept              { return wheelMoved.load(); }
     /** The factory's presets are there without reading anything from disk. */

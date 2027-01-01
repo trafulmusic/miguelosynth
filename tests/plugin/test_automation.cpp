@@ -572,43 +572,99 @@ TEST_CASE ("automation: in an export, a controller has moved one half of a pair,
         }
 
     // Some programs cannot be played at once and sound when they are loaded: those of a bank that nobody has read yet, and those from the
-    // host's list. Which half is meant, such a program tells, also if it is loaded in the middle of the block
+    // host's list. Which half is meant, such a program tells, also if it is loaded in the middle of the block. And some hosts send the value
+    // of their automation with every block: here it is that of the other half
     enum { notRead, fromList, loadedMeanwhile };
     for (const int how : { notRead, fromList, loadedMeanwhile })
         for (const int moved : { rate, division })
+            for (const bool isOtherAutomated : { false, true })
+            {
+                Rig saved;
+                int program = 0;
+                for (const bool isIt : { true, false })
+                {
+                    saved.synth.setValue (sync, isIt == (moved == division) ? 1.0f : 0.0f);
+                    CHECK (saved.synth.getPresets().saveUserPreset (isIt ? "This" : "Other", "Bass", {}, {}, "Automation", true).wasOk());
+                    if (isIt) program = saved.synth.getPresets().getCurrentProgram();
+                }
+                juce::MemoryBlock session;
+                saved.synth.getStateInformation (session);
+
+                Rig rig (true);
+                rig.synth.setStateInformation (session.getData(), (int) session.getSize());
+                const int other = moved == rate ? division : rate;
+                const auto play = [&] (const juce::MidiBuffer& events = {})
+                {
+                    if (isOtherAutomated) rig.send (other, { { 1023, 0.25f } });
+                    rig.play (1024, events);
+                };
+                auto midi = at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127));
+                Loader loader (rig.synth);
+                if (how == notRead) midi.addEvent (juce::MidiMessage::programChange (1, program), 0);
+                else
+                {
+                    rig.synth.update();
+                    play();
+                    std::thread ([&] { rig.synth.setCurrentProgram (program); }).join();
+                    if (how == loadedMeanwhile) rig.synth.setPlayHead (&loader);
+                }
+                play (midi);
+                CHECK (rig.synth.getPresets().getCurrent().name == (how == loadedMeanwhile ? "This" : "Other"));
+                rig.synth.setPlayHead (nullptr);
+                for (int i = 0; i < 2; ++i)
+                {
+                    play();
+                    rig.synth.update();
+                    CHECK (rig.synth.getPresets().getCurrent().name == "This");
+                    CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
+                }
+                if (isOtherAutomated) CHECK_NEAR (rig.synth.getParam (other).getValue(), 0.25f, 0.05f);
+                else                  CHECK_NEAR (rig.synth.getValue (other), saved.synth.getValue (other), 1.0e-3f);
+            }
+}
+
+TEST_CASE ("automation: in an export, what a program to come will replace does not make a controller be forgotten")
+{
+    // The controller moves the volume right after the program change, and the host goes on with its automation until the program is loaded
+    for (const bool isFromList : { false, true }) // or of a bank that nobody has read yet
+        for (const bool isLocked : { false, true })
         {
             Rig saved;
-            int program = 0;
-            for (const bool isIt : { true, false })
-            {
-                saved.synth.setValue (sync, isIt == (moved == division) ? 1.0f : 0.0f);
-                CHECK (saved.synth.getPresets().saveUserPreset (isIt ? "This" : "Other", "Bass", {}, {}, "Automation", true).wasOk());
-                if (isIt) program = saved.synth.getPresets().getCurrentProgram();
-            }
+            const HalfAndFull programs (saved.synth);
             juce::MemoryBlock session;
             saved.synth.getStateInformation (session);
 
             Rig rig (true);
             rig.synth.setStateInformation (session.getData(), (int) session.getSize());
-            auto midi = at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127));
-            Loader loader (rig.synth);
-            if (how == notRead) midi.addEvent (juce::MidiMessage::programChange (1, program), 0);
-            else
-            {
-                rig.synth.update();
-                rig.play (1024);
-                std::thread ([&] { rig.synth.setCurrentProgram (program); }).join();
-                if (how == loadedMeanwhile) rig.synth.setPlayHead (&loader);
-            }
+            rig.synth.getPresets().setLocked ({ volume }, isLocked);
+            auto midi = at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
+            if (isFromList) std::thread ([&] { rig.synth.setCurrentProgram (programs.half); }).join();
+            else            midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 0);
             rig.play (1024, midi);
-            CHECK (rig.synth.getPresets().getCurrent().name == (how == loadedMeanwhile ? "This" : "Other"));
-            rig.synth.setPlayHead (nullptr);
+            rig.send (volume, { { 100, 0.8f }, { 900, 0.7f } });
+            rig.play (1024);
             rig.synth.update();
-            CHECK (rig.synth.getPresets().getCurrent().name == "This");
-            CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
-            const int other = moved == rate ? division : rate;
-            CHECK_NEAR (rig.synth.getValue (other), saved.synth.getValue (other), 1.0e-3f);
+            CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+            CHECK_NEAR (rig.synth.getValue (volume), isLocked ? 70.0f : 0.0f, 1.0e-3f); // no program replaces what is locked
+
+            rig.play (1024, at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 127)));
+            rig.send (volume, { { 100, 0.6f } }); // no program is to come any more
+            rig.play (1024);
+            rig.synth.update();
+            CHECK_NEAR (rig.synth.getValue (volume), 60.0f, 1.0e-3f);
         }
+
+    // One that does not exist replaces nothing, neither that nor the program before it
+    Rig rig (true);
+    const HalfAndFull programs (rig.synth);
+    rig.play (1024);
+    std::thread ([&] { rig.synth.setCurrentProgram (programs.half); }).join();
+    auto midi = at (100, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
+    midi.addEvent (juce::MidiMessage::programChange (1, 100), 200);
+    rig.play (1024, midi);
+    rig.synth.update();
+    CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+    CHECK_NEAR (rig.synth.getValue (volume), 0.0f, 0.0f);
 }
 
 TEST_CASE ("automation: a program change in an export ends what is moving, unless that goes on for longer")

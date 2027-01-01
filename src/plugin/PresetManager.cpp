@@ -324,7 +324,7 @@ juce::StringArray PresetManager::getProgramNames() const
     return names;
 }
 
-bool PresetManager::getProgramValues (int program, Values& values, std::optional<float>& modWheel) const
+std::optional<bool> PresetManager::getProgramValues (int program, Values& values, std::optional<float>& modWheel) const
 {
     std::shared_ptr<const PresetList> presets;
     bool isFactory = true;
@@ -333,7 +333,8 @@ bool PresetManager::getProgramValues (int program, Values& values, std::optional
         presets = list;
         isFactory = place.isFactory;
     }
-    if (! juce::isPositiveAndBelow (program, kNumPrograms) || (! isFactory && presets == nullptr)) return false;
+    if (! juce::isPositiveAndBelow (program, kNumPrograms)) return false;
+    if (! isFactory && presets == nullptr) return {};
     const auto& source = isFactory ? PresetLibrary::getFactoryPresets() : *presets;
     const int index = findProgram (source, program);
     if (index < 0) return false;

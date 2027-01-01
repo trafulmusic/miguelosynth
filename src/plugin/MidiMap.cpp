@@ -54,6 +54,12 @@ Target findTarget (const MidiAssignment& assignment, int cc, int move, const IsO
     return target;
 }
 
+/** The Sync switches as host and window see them. */
+auto switchesOf (const MidiMap::Parameters& params)
+{
+    return [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; };
+}
+
 juce::File assignmentFile()
 {
     return PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
@@ -202,13 +208,11 @@ void MidiMap::forgetPendingMoves (const ParamLocks& locks) noexcept
         if (const int param = assignment->getParam (cc); param < 0 || ! locks.isLocked (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
-void MidiMap::forgetPendingMoves (int param) noexcept
+void MidiMap::forgetPendingMoves (int param, const Parameters& params) noexcept
 {
-    const int shown = representative (param); // looked up once: in an export this comes with every point of the automation
     for (int cc = 0; cc < 128; ++cc)
         if (const int move = pending[(size_t) cc].load (std::memory_order_acquire); move >= 0)
-            if (const int certain = certainParam (move); certain >= 0 ? certain == param : assignment->getParam (cc) == shown)
-                pending[(size_t) cc].store (-1, std::memory_order_release);
+            if (findTarget (*assignment, cc, move, switchesOf (params)).param == param) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
 void MidiMap::startLearning()
@@ -230,7 +234,7 @@ void MidiMap::controlTouched (int paramIndex)
         learnParam = paramIndex;
 }
 
-void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::RangedAudioParameter*, (size_t) kNumParams>& params)
+void MidiMap::flushToParameters (const Moves& moves, const Parameters& params)
 {
     if (isLearning())
     {
@@ -250,7 +254,7 @@ void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::Rang
         int move = moves[(size_t) cc];
         if (move < 0 || pending[(size_t) cc].load (std::memory_order_acquire) < 0) continue; // the second one: forgotten since then
 
-        const auto target = findTarget (*assignment, cc, move, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
+        const auto target = findTarget (*assignment, cc, move, switchesOf (params));
         if (target.param >= 0)
             if (auto* p = params[(size_t) target.param]; std::fabs (p->getValue() - target.position) > 1.0e-4f)
             {

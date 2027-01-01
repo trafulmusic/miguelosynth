@@ -185,8 +185,10 @@ void MigueloProcessor::setAutomated (int param, float position, bool isSoundBefo
     fromHost[(size_t) param].store (position);
     auto& latest = automated[(size_t) param];
     const bool isIgnored = latest.load() <= kIsIgnored;
-    // An export is far ahead of the timer, which passes on what the controllers have moved. This is later, unless it is still for the sound before
-    if (isNonRealtime() && (isSoundBeforeOver || ! isIgnored)) midiMap.forgetPendingMoves (param);
+    // A program that does not sound yet will be put over this, and after that what the controllers have moved since the program change
+    const bool isLost = isIgnored && pendingProgram.load() < kNotYet && isProgramToCome() && ! presets.getLocks().isLocked (param);
+    // An export is far ahead of the timer, which passes on what they have moved. This is later, unless it is still for the sound before
+    if (isNonRealtime() && ! isLost && (isSoundBeforeOver || ! isIgnored)) midiMap.forgetPendingMoves (param, params);
     if (! isIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
 }
 
@@ -421,8 +423,9 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         const int program = m.getProgramChangeNumber();
         const bool isExport = isNonRealtime(); // which is faster than the timer
         std::optional<float> wheel;
-        const bool playsAtOnce = isExport && presets.getProgramValues (program, nextSound, wheel);
-        if (isExport && ! playsAtOnce && playsNextSound) return; // there is no such program, and the one before must still be loaded
+        const auto isThere = isExport ? presets.getProgramValues (program, nextSound, wheel) : std::nullopt;
+        const bool playsAtOnce = isThere.value_or (false);
+        if (isExport && ! playsAtOnce && (isThere.has_value() || playsNextSound)) return; // no such program: the one before is still to be loaded
 
         // What the controllers do from now on is for the new sound, and in an export so is what the host moves, unless that is the end of a
         // curve. While playing, the program is loaded in some milliseconds, and nothing that comes before then stays
