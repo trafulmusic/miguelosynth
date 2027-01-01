@@ -78,8 +78,12 @@ struct Echo final : juce::AudioProcessorListener
     void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
     void giveBack (int time = 0)
     {
+        for (const auto& [param, position] : std::exchange (heard, {})) move (param, { { time, position } });
+    }
+    void move (int param, const Points& points)
+    {
         const juce::ScopedValueSetter<bool> itIsMe (isHost, true);
-        for (const auto& [param, position] : std::exchange (heard, {})) rig.send (param, { { time, position } });
+        rig.send (param, points);
     }
 
     Rig& rig;
@@ -988,7 +992,38 @@ TEST_CASE ("automation: in an export, what a VST3 host only gives back counts fo
     }
 }
 
-TEST_CASE ("automation: whether a VST3 host gives back what it hears, and when, the first values tell")
+TEST_CASE ("automation: in an export, a jump to where the program has the parameter, too, is the host's own")
+{
+    // The host moves the volume after the program change, so it stays there when the program is loaded. Then it jumps to where that has it
+    for (const bool givesBack : { true, false })
+        for (const int time : { 0, 300 })
+            for (const int blocksBetween : { 0, 1, 3 })
+            {
+                Rig rig (true);
+                const HalfAndFull programs (rig.synth);
+                rig.synth.prepareToPlay (48000.0, 4096);
+                Echo host (rig);
+                const auto play = [&] (const Points& points, const juce::MidiBuffer& events = {})
+                {
+                    if (givesBack) host.giveBack();
+                    host.move (volume, points);
+                    rig.play (1024, events);
+                };
+                play ({}, at (0, juce::MidiMessage::programChange (1, programs.half)));
+                play ({ { 500, 0.8f } });
+                rig.synth.update();
+                CHECK (rig.synth.getPresets().getCurrent().name == "Half" && rig.synth.getPresets().isModified());
+                CHECK_NEAR (rig.synth.getValue (volume), 80.0f, 1.0e-3f);
+                CHECK (host.heard.empty()); // the host knows
+                for (int i = 0; i < blocksBetween; ++i) play ({});
+                play ({ { time, 0.5f } });
+                rig.synth.update();
+                CHECK (! rig.synth.getPresets().isModified());
+                CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
+            }
+}
+
+TEST_CASE ("automation: what a VST3 host gives back is told from its own points")
 {
     HostEcho echo;
     const auto playBlocks = [&echo] (int number) { for (int i = 0; i < number; ++i) echo.blockIsOver(); };
@@ -1002,28 +1037,38 @@ TEST_CASE ("automation: whether a VST3 host gives back what it hears, and when, 
     };
     const auto tell = [&echo] { for (int param = 0; param < 10; ++param) echo.add (param, 0.5f); }; // such as a program
 
-    // Nothing is known yet: the first sample counts, and a value after which another one has come back does not come any more
+    // A value comes back once, at any sample. Then the ones before it do not come any more
+    const int cutoff = filterParam (0, FltCutoff);
     for (const float position : { 0.25f, 0.5f, 0.75f }) echo.add (volume, position);
-    CHECK (! echo.contains (volume, 0, 0.3f));
-    CHECK (! echo.contains (volume + 1, 0, 0.25f));
-    CHECK (! echo.contains (volume, 1, 0.5f));
-    CHECK (echo.contains (volume, 0, 0.5f));
-    playBlocks (2);
+    CHECK (echo.contains (volume, 100, 0.50005f)); // some hosts round
+    playBlocks (1);
+    CHECK (! echo.contains (cutoff, 0, 0.75f));
+    CHECK (! echo.contains (volume, 0, 0.5f));
     CHECK (! echo.contains (volume, 0, 0.25f));
+
+    // Both have curves of their own now. Of these only the first sample may be something else
+    CHECK (! echo.contains (volume, 100, 0.75f));
     CHECK (echo.contains (volume, 0, 0.75f));
-    playBlocks (2);
     CHECK (! echo.contains (volume, 0, 0.75f));
 
-    // This host does it at another sample
-    echo.clear();
-    tell();
-    for (int param = 0; param < 8; ++param) CHECK (! echo.contains (param, 100, 0.5f));
-    wait();
-    CHECK (! echo.contains (9, 0, 0.5f)); // too late
-    tell();
-    for (int param = 0; param < 8; ++param) CHECK (echo.contains (param, 100, 0.5f));
+    // And it may be the curve all the same: what has been told before that is still to come
+    echo.add (volume + 1, 0.5f);
+    echo.add (volume, 0.25f);
+    CHECK (echo.contains (volume, 0, 0.25f));
+    playBlocks (1);
+    CHECK (echo.contains (volume + 1, 0, 0.5f));
 
-    // This one does not do it at all, and one of its own points is there by chance
+    // Nothing comes after a long time. This host does not give back what it moves itself
+    echo.clear();
+    for (int param = 0; param < 8; ++param) CHECK (! echo.contains (param, 100, 0.25f));
+    tell();
+    CHECK (echo.contains (8, 0, 0.5f));
+    wait();
+    CHECK (! echo.contains (9, 0, 0.5f));
+    tell();
+    CHECK (echo.contains (8, 0, 0.5f));
+
+    // This one gives back nothing at all, and one of its own points is there by chance
     echo.clear();
     tell();
     CHECK (echo.contains (4, 0, 0.5f));
@@ -1031,7 +1076,14 @@ TEST_CASE ("automation: whether a VST3 host gives back what it hears, and when, 
     tell();
     for (int param = 0; param < 10; ++param) CHECK (! echo.contains (param, 0, 0.5f));
 
-    // And one that does it gets more values than there is room for
+    // A single value that does not come back says nothing about the others
+    echo.clear();
+    echo.add (volume, 0.5f);
+    wait();
+    echo.add (cutoff, 0.5f);
+    CHECK (echo.contains (cutoff, 0, 0.5f));
+
+    // And a host that gives them back gets more of them than there is room for
     echo.clear();
     for (int i = 0; i < 3000; ++i) echo.add (i % kNumParams, (float) i / 3000.0f);
     CHECK (! echo.contains (900 % kNumParams, 0, 900.0f / 3000.0f));

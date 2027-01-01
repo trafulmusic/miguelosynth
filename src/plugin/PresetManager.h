@@ -18,8 +18,10 @@ class PresetManager : public juce::ChangeBroadcaster,
 public:
     using Values = std::array<float, (size_t) kNumParams>;
 
-    /** The two functions read and move the synth's modulation wheel, 0 to 1. */
-    PresetManager (juce::AudioProcessorValueTreeState&, juce::UndoManager&, std::function<float()> readModWheel, std::function<void (float)> moveModWheel);
+    /** The first two functions read and move the synth's modulation wheel, 0 to 1. The last one says whether a parameter stays where it is
+        while a program is loaded, as the host has moved it since. */
+    PresetManager (juce::AudioProcessorValueTreeState&, juce::UndoManager&, std::function<float()> readModWheel, std::function<void (float)> moveModWheel,
+                   std::function<bool (int param)> hasMovedSince);
     ~PresetManager() override;
 
     //==== Browsing. The list is only read from disk when somebody asks for it.
@@ -126,6 +128,7 @@ private:
     juce::UndoManager& undoManager;
     const std::function<float()> readWheel;
     const std::function<void (float)> moveWheel;
+    const std::function<bool (int)> isNewer;
     const juce::SharedResourcePointer<PresetLibrary> library;
 
     mutable std::shared_ptr<const PresetList> list;  // this instance's view, null until needed

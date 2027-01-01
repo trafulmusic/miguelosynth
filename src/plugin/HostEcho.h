@@ -11,7 +11,6 @@
 #include <bitset>
 #include <cmath>
 #include <cstdint>
-#include <optional>
 #include <utility>
 
 namespace miguelo
@@ -25,7 +24,7 @@ public:
     /** Before the host hears of it. Not on the audio thread. */
     void add (int param, float position) noexcept
     {
-        auto& value = values[(size_t) (end.fetch_add (1) % values.size())];
+        auto& value = get (end.fetch_add (1));
         value.param.store (param);
         value.position.store (position);
     }
@@ -34,15 +33,20 @@ public:
     /** Whether this point of the host is one of these values. */
     bool contains (int param, int time, float position) noexcept
     {
-        const auto last = end.load();
-        for (auto i = juce::jmax (start, oldest (last)); i < last; ++i)
+        const bool hasCurve = automated.test ((size_t) param);
+        if (time <= 0 || ! hasCurve) // at the first sample hosts give back what they have heard. Any other point of a curve is the curve's
         {
-            const auto& value = values[(size_t) (i % values.size())];
-            if (value.param.load() != param || std::fabs (value.position.load() - position) > 1.0e-5f) continue;
-            heard = juce::jmax (heard, i + 1);
-            cameBack.set ((size_t) param);
-            return givesBack.value_or (time <= 0); // as long as nothing is known about the host: most of them do it at the first sample
+            const auto last = end.load();
+            for (auto i = juce::jmax (start, oldest (last)); i < last; ++i)
+            {
+                auto& value = get (i);
+                if (value.param.load() != param || std::fabs (value.position.load() - position) > 1.0e-4f) continue;
+                value.position.store (kHasComeBack); // it does so once
+                if (! hasCurve) heard = juce::jmax (heard, i + 1);
+                return givesBack;
+            }
         }
+        automated.set ((size_t) param);
         return false;
     }
 
@@ -51,15 +55,21 @@ public:
     {
         // Once a value has come back, the older ones do not come any more: hosts may join several moves of a parameter, or keep to their
         // own automation
-        start = juce::jmax (start, std::exchange (heardBefore, heard));
+        start = juce::jmax (start, heard);
 
-        // Nor does one come after a long time. And if most of them have not, this host keeps them to itself, and all points are its own
+        // Nor does one come after a long time. And if most of them have not, this host keeps them to itself, and all points are its own. But
+        // one alone may belong to a curve that stands still
         const auto now = juce::Time::getMillisecondCounter();
         if (++numBlocks < 3 || now - since < 100) return;
-        std::bitset<(size_t) kNumParams> told;
-        for (auto i = juce::jmax (judged, oldest (end.load())); i < mark; ++i) told.set ((size_t) values[(size_t) (i % values.size())].param.load());
-        if (told.any()) givesBack = 2 * (told & (cameBack | cameBackBefore)).count() >= told.count();
-        cameBackBefore = std::exchange (cameBack, {});
+        std::bitset<(size_t) kNumParams> told, cameBack;
+        for (auto i = juce::jmax (judged, oldest (end.load())); i < mark; ++i)
+        {
+            const auto param = (size_t) get (i).param.load();
+            if (automated.test (param)) continue; // its own points may have been the same
+            told.set (param);
+            if (juce::exactlyEqual (get (i).position.load(), kHasComeBack)) cameBack.set (param);
+        }
+        if (cameBack.any() || told.count() > 1) givesBack = 2 * cameBack.count() >= told.count();
         start = juce::jmax (start, mark);
         judged = std::exchange (mark, end.load());
         numBlocks = 0;
@@ -69,15 +79,15 @@ public:
     /** Where an export may start: nothing has happened yet since these values. */
     void clear() noexcept
     {
-        start = heard = heardBefore = judged = mark = end.load();
-        givesBack.reset();
-        cameBack.reset();
-        cameBackBefore.reset();
+        start = heard = judged = mark = end.load();
+        givesBack = true;
+        automated.reset();
         numBlocks = 0;
         since = juce::Time::getMillisecondCounter();
     }
 
 private:
+    static constexpr float kHasComeBack = -1.0f;
     struct Value
     {
         std::atomic<int> param { 0 };
@@ -85,11 +95,12 @@ private:
     };
     std::array<Value, 2048> values; // several programs fit in
     std::atomic<std::uint64_t> end { 0 };
-    std::uint64_t oldest (std::uint64_t last) const noexcept { return last - juce::jmin (last, (std::uint64_t) values.size()); }
+    Value& get (std::uint64_t i) noexcept                        { return values[(size_t) (i % values.size())]; }
+    std::uint64_t oldest (std::uint64_t last) const noexcept     { return last - juce::jmin (last, (std::uint64_t) values.size()); }
 
-    std::uint64_t start = 0, heard = 0, heardBefore = 0, judged = 0, mark = 0;
-    std::optional<bool> givesBack;
-    std::bitset<(size_t) kNumParams> cameBack, cameBackBefore;
+    std::uint64_t start = 0, heard = 0, judged = 0, mark = 0;
+    std::bitset<(size_t) kNumParams> automated; // what the host has moved by itself
+    bool givesBack = true;
     juce::uint32 since = 0;
     int numBlocks = 0;
 };

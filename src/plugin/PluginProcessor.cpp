@@ -96,7 +96,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout MigueloProcessor::createLayo
 MigueloProcessor::MigueloProcessor (int factoryPreset)
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "MigueloSynth", createLayout (wrapperType)), // automation does not belong into the history, which is not made for several threads
-      presets (apvts, undoManager, [this] { return getModWheel(); }, [this] (float position) { setModWheelFromGui (position); })
+      presets (apvts, undoManager, [this] { return getModWheel(); }, [this] (float position) { setModWheelFromGui (position); },
+               [this] (int param) { return programIsLoading.load() && automated[(size_t) param].load() >= 0.0f; })
 {
     for (int i = 0; i < kNumParams; ++i)
     {
@@ -171,10 +172,11 @@ void MigueloProcessor::parameterValueChanged (int index, float position)
 
 bool MigueloProcessor::addAutomation (int param, int time, float position, bool isStep) noexcept
 {
+    if (! juce::isPositiveAndBelow (param, kNumParams)) return true; // one of the wrapper's own
     if (isNonRealtime() && ! isStep && hostEcho.contains (param, time, position)) return false; // what has happened since then counts
     hostAutomation.add (param, time, position, isStep);
     // The wrapper says nothing if the parameter is there already, and a program may be loaded before the block starts
-    if (isNonRealtime() && juce::isPositiveAndBelow (param, kNumParams)) setAutomated (param, position, time >= soundBeforeEnds);
+    if (isNonRealtime()) setAutomated (param, position, time >= soundBeforeEnds);
     return true;
 }
 
@@ -312,7 +314,7 @@ bool MigueloProcessor::loadPendingProgram()
     if (program >= kFactoryProgram) presets.loadFactoryPreset (program - kFactoryProgram);
     else                            presets.loadProgram (program);
     if (const float wheel = wheelSinceProgram.load(); wheel >= 0.0f) setModWheelFromGui (wheel); // it came after the program change
-    for (size_t i = 0; i < params.size(); ++i) // and so did this, which an export has played already. The host may be going on with it
+    for (size_t i = 0; i < params.size(); ++i) // and so did this, which an export has played already. The host may have moved it meanwhile
     {
         auto& param = *params[i];
         float latest, done = -1.0f;

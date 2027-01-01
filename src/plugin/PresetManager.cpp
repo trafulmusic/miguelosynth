@@ -55,8 +55,10 @@ int findIn (const PresetList& list, const PresetInfo& wanted)
 } // namespace
 
 //==============================================================================
-PresetManager::PresetManager (juce::AudioProcessorValueTreeState& state, juce::UndoManager& um, std::function<float()> readModWheel, std::function<void (float)> moveModWheel)
-    : apvts (state), undoManager (um), readWheel (std::move (readModWheel)), moveWheel (std::move (moveModWheel)), loaded (initPreset()), other { loaded, false, loaded.values }
+PresetManager::PresetManager (juce::AudioProcessorValueTreeState& state, juce::UndoManager& um, std::function<float()> readModWheel, std::function<void (float)> moveModWheel,
+                              std::function<bool (int)> hasMovedSince)
+    : apvts (state), undoManager (um), readWheel (std::move (readModWheel)), moveWheel (std::move (moveModWheel)), isNewer (std::move (hasMovedSince)),
+      loaded (initPreset()), other { loaded, false, loaded.values }
 {
     library->addChangeListener (this);
     for (const auto& info : paramTable())
@@ -214,7 +216,7 @@ void PresetManager::setParameters (const Values& values)
     for (int i = 0; i < kNumParams; ++i)
     {
         const auto& info = paramInfo (i);
-        if (! info.inPreset) continue;
+        if (! info.inPreset || isNewer (i)) continue;
 
         // What stays as it is stays out of the automation that a host may be recording
         auto& param = *apvts.getParameter (juce::String (info.id));
