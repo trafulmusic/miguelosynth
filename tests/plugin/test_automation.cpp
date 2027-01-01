@@ -733,30 +733,48 @@ TEST_CASE ("automation: in an export, a controller right after a program change 
     for (const int kind : { asLines, asSteps, withoutTimes }) CHECK_NEAR (play (kind, { { 100, 0.7f } }, -1, false), 0.7, 0.01); // no such program
 }
 
-TEST_CASE ("automation: in an export, a controller before a program change does not hold back what the host moves after it")
+TEST_CASE ("automation: in an export, a controller before a program change hides neither the end of a curve nor what the host moves after it")
 {
-    // All in one block: the controller is for the sound before, unless the volume is locked
+    // The controller at sample 100 is for the sound before, unless the volume is locked. The host goes on under it, and the program changes at
+    // sample 1000. The jump is for that. The curve ends there, too, though its last point is at sample 1280
     Rig full;
     full.synth.setValue (volume, 100.0f);
     full.play (1024, at (0, note));
     full.play (4096);
-    for (const bool isLocked : { false, true })
+    const Points jump { { 1299, 1.0f }, { 1300, 0.25f } };
+    Points curve;
+    for (int time = 0; time <= 1280; time += 64) curve.push_back ({ time, 1.0f - (float) time / 2048.0f });
+    const auto play = [&full] (const Points& points, int size, bool isLocked, bool isStep, int nextProgramAt = 5000)
     {
         Rig rig (true);
         const HalfAndFull programs (rig.synth);
         rig.synth.getPresets().setLocked ({ volume }, isLocked);
         rig.play (1024, at (0, note));
-        rig.send (volume, { { 699, 1.0f }, { 700, 0.25f } });
         auto midi = at (100, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
-        midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 400);
-        for (const auto& events : { midi, juce::MidiBuffer() })
+        midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 1000);
+        midi.addEvent (juce::MidiMessage::programChange (1, programs.full), nextProgramAt);
+        for (int start = 0; start < 4000; start += size)
         {
-            rig.play (2048, events);
-            CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), isLocked ? 0.0 : 0.25, 0.01);
+            Points now;
+            for (const auto& p : points)
+                if (p.time >= start && p.time < start + size) now.push_back ({ p.time - start, p.position });
+            if (! now.empty()) rig.send (volume, now, isStep);
+            juce::MidiBuffer events;
+            events.addEvents (midi, start, size, -start);
+            rig.play (size, events);
         }
+        const double heard = gainAt (rig.sound, full.sound, rig.sound.size() - 64);
         rig.synth.update();
-        CHECK_NEAR (rig.synth.getValue (volume), isLocked ? 0.0f : 25.0f, 1.0e-3f);
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0 * heard, 1.0);
+        return heard;
+    };
+    for (const bool isStep : { false, true })
+    {
+        for (const int size : { 2000, 1000 }) CHECK_NEAR (play (curve, size, false, isStep), 0.5, 0.01); // all in one block, or the program change in the next one
+        CHECK_NEAR (play (jump, 2000, false, isStep), 0.25, 0.01);
+        for (const auto& points : { jump, curve }) CHECK_NEAR (play (points, 2000, true, isStep), 0.0, 0.01);
     }
+    CHECK_NEAR (play ({ { 1300, 0.5f }, { 1400, 0.25f } }, 2000, false, true, 1350), 0.25, 0.01); // it was at half already, so it was not moving there
 }
 
 TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")

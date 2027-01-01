@@ -114,6 +114,7 @@ private:
     void readParameters() noexcept;
     void handleMidi (const juce::MidiMessage&);
     void playUntil (int end, float* left, float* right) noexcept;
+    void countHiddenMoves() noexcept;
     void putNextSound() noexcept;
     void endSoundBefore() noexcept;
     void tellHostOfNewState();

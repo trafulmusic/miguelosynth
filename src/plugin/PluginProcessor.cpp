@@ -399,6 +399,14 @@ void MigueloProcessor::playUntil (int end, float* left, float* right) noexcept
     }
 }
 
+/** A controller has the last word in its block, but a curve of the host goes on under it. */
+void MigueloProcessor::countHiddenMoves() noexcept
+{
+    for (const auto& move : hostAutomation.getMoves())
+        if (move.isCrossedOut && move.isHidden && move.start <= playedTo)
+            movedAt[(size_t) move.param] = juce::jmax (movedAt[(size_t) move.param], blockFrom + move.time);
+}
+
 void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
 {
     if (m.isNoteOn())                engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
@@ -418,6 +426,7 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         // curve. While playing, the program is loaded in some milliseconds, and nothing that comes before then stays
         const auto& locks = presets.getLocks();
         midiMap.forgetPendingMoves (locks);
+        countHiddenMoves();
         soundBeforeEnds = 0;
         for (int i = 0; i < kNumParams; ++i)
         {
@@ -469,10 +478,16 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         else if (cc == 11)  engine.expression (value);
         else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);
 
+        const auto before = snapshot;
         if (const int param = midiMap.handleController (cc, m.getControllerValue(), snapshot.data(), isNonRealtime()); param >= 0)
         {
+            float latest = before[(size_t) param];
             for (auto& move : hostAutomation.getMoves()) // until the parameter follows, the controller has the last word
-                if (move.param == param) move.isCrossedOut = true;
+                if (move.param == param && ! std::exchange (move.isCrossedOut, true))
+                {
+                    const float next = params[(size_t) param]->convertFrom0to1 (move.position);
+                    move.isHidden = ! juce::exactlyEqual (std::exchange (latest, next), next);
+                }
             engine.setParams (snapshot.data());
         }
     }
@@ -553,6 +568,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         handleMidi (metadata.getMessage());
     }
     playUntil (numSamples, left, right);
+    countHiddenMoves();
     blockFrom += numSamples;
     // Hosts with one value per block send the next one with the next block, however long this one was
     if (soundBeforeEnds > 0) soundBeforeEnds = juce::jmax (soundBeforeEnds - numSamples, isProgramNew ? 1 : 0);

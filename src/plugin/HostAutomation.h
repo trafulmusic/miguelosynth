@@ -17,8 +17,9 @@ class HostAutomation
 {
 public:
     /** The parameter goes to its position in a line from one sample to another, which may be one of the next block. If they are the same, it
-        jumps. The host's point was at the time. Whoever plays the moves may cross one out. */
-    struct Move { int start, end, param; float position; int number, time; bool isCrossedOut = false; };
+        jumps. The host's point was at the time. Whoever plays the moves may cross one out. It is hidden if a controller has done that,
+        though the host is moving the parameter there. */
+    struct Move { int start, end, param; float position; int number, time; bool isCrossedOut = false, isHidden = false; };
 
     HostAutomation();
     /** Starts afresh. The engine takes so many samples for a jump. */
