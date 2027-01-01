@@ -50,9 +50,9 @@ public:
 
     //==== Audio thread. The values are those of all parameters, in real units, as the engine takes them.
     /** A controller has moved. Puts the new value among the others and returns the index of the parameter, or -1.
-        While learning, the controller is only noted. In an export, which plays a new program at once, the move is for that parameter
-        whatever happens to its Sync switch later. While playing, the move may come just before the program that it is for. */
-    int handleController (int cc, int value0to127, float* values, bool isExport) noexcept;
+        While learning, the controller is only noted. If the sound that the move is for is there for certain, as in an export, which plays
+        a new program at once, it is for that parameter whatever happens to its Sync switch later. Otherwise that program may be still to come. */
+    int handleController (int cc, int value0to127, float* values, bool isSoundThere) noexcept;
 
     /** Moves that have not reached the parameters yet: a position from 0 to 127 per controller, -1 for none.
         A move leaves this queue after it has reached its parameter. So who reads the queue first and the

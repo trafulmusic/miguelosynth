@@ -154,7 +154,7 @@ MidiMap::MidiMap()
     assignment->load(); // another process may have changed it since the first instance
 }
 
-int MidiMap::handleController (int cc, int value, float* values, bool isExport) noexcept
+int MidiMap::handleController (int cc, int value, float* values, bool isSoundThere) noexcept
 {
     if (cc < 0 || cc > 127 || value < 0 || value > 127) return -1;
     if (learning.load (std::memory_order_acquire))
@@ -167,7 +167,7 @@ int MidiMap::handleController (int cc, int value, float* values, bool isExport) 
     if (target.param < 0) return -1;
     values[target.param] = hostToValue (paramInfo (target.param), target.position);
     moveNumber = (moveNumber + 1) % (0x40000000 / kNumberUnit);
-    pending[(size_t) cc].store (moveNumber * kNumberUnit + (isExport ? target.param + 1 : 0) * kParamUnit + value, std::memory_order_release);
+    pending[(size_t) cc].store (moveNumber * kNumberUnit + (isSoundThere ? target.param + 1 : 0) * kParamUnit + value, std::memory_order_release);
     return target.param;
 }
 

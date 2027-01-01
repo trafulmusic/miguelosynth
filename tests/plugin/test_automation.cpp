@@ -4,6 +4,8 @@
 #include "support/Analysis.h"
 #include "support/MiniTest.h"
 
+#include <thread>
+
 using namespace miguelo;
 using namespace analysis;
 
@@ -67,6 +69,18 @@ struct HalfAndFull
         }
     }
     int half = 0, full = 0;
+};
+
+/** The message thread, in the middle of a block: after the synth has read its parameters. */
+struct Loader final : juce::AudioPlayHead
+{
+    explicit Loader (MigueloProcessor& s) : synth (s) {}
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        synth.update();
+        return {};
+    }
+    MigueloProcessor& synth;
 };
 
 /** A VST3 host gives the processor what it hears from the plugin. */
@@ -536,19 +550,65 @@ TEST_CASE ("automation: a controller moves what the Sync switch shows at that mo
 TEST_CASE ("automation: in an export, a controller has moved one half of a pair, and the other one is free")
 {
     const int rate = lfoParam (0, LfoRate), division = lfoParam (0, LfoDivision), sync = lfoParam (0, LfoSync);
-    for (const int moved : { rate, division })
-    {
-        Rig rig (true);
-        rig.synth.setValue (sync, moved == rate ? 0.0f : 1.0f);
-        rig.play (1024, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127)));
-        rig.send (moved == rate ? division : rate, { { 500, 0.25f } });
-        rig.play (1024);
-        rig.send (sync, { { 500, moved == rate ? 1.0f : 0.0f } }); // now the other one sounds
-        rig.play (1024);
-        rig.synth.update();
-        CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
-        CHECK_NEAR (rig.synth.getParam (moved == rate ? division : rate).getValue(), 0.25f, 0.05f); // a division is a step
-    }
+    for (const bool isAfterProgram : { false, true })
+        for (const int moved : { rate, division })
+        {
+            Rig rig (true);
+            rig.synth.setValue (sync, moved == rate ? 0.0f : 1.0f);
+            auto midi = at (100, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127));
+            if (isAfterProgram)
+            {
+                CHECK (rig.synth.getPresets().saveUserPreset ("This", "Bass", {}, {}, "Automation", true).wasOk());
+                midi.addEvent (juce::MidiMessage::programChange (1, rig.synth.getPresets().getCurrentProgram()), 0);
+            }
+            rig.play (1024, midi);
+            rig.send (moved == rate ? division : rate, { { 500, 0.25f } });
+            rig.play (1024);
+            rig.send (sync, { { 500, moved == rate ? 1.0f : 0.0f } }); // now the other one sounds
+            rig.play (1024);
+            rig.synth.update();
+            CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
+            CHECK_NEAR (rig.synth.getParam (moved == rate ? division : rate).getValue(), 0.25f, 0.05f); // a division is a step
+        }
+
+    // Some programs cannot be played at once and sound when they are loaded: those of a bank that nobody has read yet, and those from the
+    // host's list. Which half is meant, such a program tells, also if it is loaded in the middle of the block
+    enum { notRead, fromList, loadedMeanwhile };
+    for (const int how : { notRead, fromList, loadedMeanwhile })
+        for (const int moved : { rate, division })
+        {
+            Rig saved;
+            int program = 0;
+            for (const bool isIt : { true, false })
+            {
+                saved.synth.setValue (sync, isIt == (moved == division) ? 1.0f : 0.0f);
+                CHECK (saved.synth.getPresets().saveUserPreset (isIt ? "This" : "Other", "Bass", {}, {}, "Automation", true).wasOk());
+                if (isIt) program = saved.synth.getPresets().getCurrentProgram();
+            }
+            juce::MemoryBlock session;
+            saved.synth.getStateInformation (session);
+
+            Rig rig (true);
+            rig.synth.setStateInformation (session.getData(), (int) session.getSize());
+            auto midi = at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127));
+            Loader loader (rig.synth);
+            if (how == notRead) midi.addEvent (juce::MidiMessage::programChange (1, program), 0);
+            else
+            {
+                rig.synth.update();
+                rig.play (1024);
+                std::thread ([&] { rig.synth.setCurrentProgram (program); }).join();
+                if (how == loadedMeanwhile) rig.synth.setPlayHead (&loader);
+            }
+            rig.play (1024, midi);
+            CHECK (rig.synth.getPresets().getCurrent().name == (how == loadedMeanwhile ? "This" : "Other"));
+            rig.synth.setPlayHead (nullptr);
+            rig.synth.update();
+            CHECK (rig.synth.getPresets().getCurrent().name == "This");
+            CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
+            const int other = moved == rate ? division : rate;
+            CHECK_NEAR (rig.synth.getValue (other), saved.synth.getValue (other), 1.0e-3f);
+        }
 }
 
 TEST_CASE ("automation: a program change in an export ends what is moving, unless that goes on for longer")
@@ -670,16 +730,6 @@ TEST_CASE ("automation: what comes together with a program change belongs to the
 
 TEST_CASE ("automation: what an export has already goes on when its program is loaded in the middle of a block, or just before it")
 {
-    struct Loader final : juce::AudioPlayHead
-    {
-        explicit Loader (MigueloProcessor& s) : synth (s) {}
-        juce::Optional<PositionInfo> getPosition() const override
-        {
-            synth.update();
-            return {};
-        }
-        MigueloProcessor& synth;
-    };
     for (const auto& point : { Point { 500, 0.0f }, Point { 500, 1.0f }, Point { 0, 1.0f } }) // it is at 1 already
         for (const bool isInBlock : { true, false })
         {

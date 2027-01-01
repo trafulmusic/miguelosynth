@@ -298,7 +298,7 @@ void MigueloProcessor::setCurrentProgram (int program)
         // Where macOS runs an Audio Unit in a process of its own, this is always so, and the host may save the sound at once.
         // The first signal can still be for an older program. If the message thread is waiting for this one, the sound comes later
         if (wrapperType == wrapperType_AudioUnit)
-            for (int i = 0; i < 20 && (pendingProgram.load() >= 0 || programIsLoading.load()); ++i) programLoaded.wait (10);
+            for (int i = 0; i < 20 && isProgramToCome(); ++i) programLoaded.wait (10);
         return;
     }
     loadPendingProgram();
@@ -481,7 +481,8 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);
 
         const auto before = snapshot;
-        if (const int param = midiMap.handleController (cc, m.getControllerValue(), snapshot.data(), isNonRealtime()); param >= 0)
+        const bool isSoundThere = isNonRealtime() && (playsNextSound || ! (isLoading || isProgramToCome()));
+        if (const int param = midiMap.handleController (cc, m.getControllerValue(), snapshot.data(), isSoundThere); param >= 0)
         {
             float latest = before[(size_t) param];
             for (auto& move : hostAutomation.getMoves()) // until the parameter follows, the controller has the last word
@@ -514,7 +515,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     hostAutomation.makeMoves (numSamples);
     const auto moves = midiMap.getPendingMoves(); // first these, then the parameters
-    const bool isLoading = pendingProgram.load() >= 0 || programIsLoading.load();
+    isLoading = isProgramToCome();
     if (! isLoading) playsNextSound = false; // the parameters have followed
     const auto before = snapshot;
     readParameters();

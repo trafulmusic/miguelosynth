@@ -266,6 +266,13 @@ TEST_CASE ("midi: a controller moves what the Sync switch shows")
         CHECK_NEAR (rig.synth.getValue (synced ? rate : division), otherBefore, 0.0f);
     }
 
+    // While playing, the parameter follows a little later, and what the switch shows then is what counts
+    rig.play (Rig::controller (cc, 127, 0));
+    rig.synth.setValue (sync, 0.0f);
+    rig.synth.update();
+    CHECK_NEAR (rig.synth.getValue (rate), paramInfo (rate).max, 1.0e-3f);
+    CHECK_NEAR (rig.synth.getValue (division), paramInfo (division).min, 1.0e-3f);
+
     // The arpeggiator goes from slow to fast, whatever the unit
     rig.synth.setValue (arpParam (ArpSync), 0.0f);
     map.assign (arpParam (ArpDivision), 30);

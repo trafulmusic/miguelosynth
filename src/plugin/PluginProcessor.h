@@ -120,6 +120,7 @@ private:
     void tellHostOfNewState();
     bool hasFixedPrograms() const;
     bool loadPendingProgram();
+    bool isProgramToCome() const noexcept { return pendingProgram.load() >= 0 || programIsLoading.load(); }
     static constexpr int kFactoryProgram = 0x10000; // added to the number of a program that is the factory's in any case
     static constexpr int kNotYet = 0x20000;         // and to one that an export plays already, but may not load yet: see soundBeforeEnds
     static constexpr int kUpdatesPerSecond = 60;
@@ -154,6 +155,7 @@ private:
     std::array<float, (size_t) kNumParams> seenFromHost {};          // the same as the audio thread knows it
     HostEcho hostEcho;
     bool playsNextSound = false, nextSoundMovesWheel = false;
+    bool isLoading = false; // a program, when this block started: what the parameters said then may be the sound before
     std::atomic<float> guiPitchBend { 0.0f }, guiModWheel { 0.0f };
     std::atomic<bool> guiPitchBendDirty { false }, guiModWheelDirty { false };
     std::atomic<bool> forgetHistory { false }; // a session was restored
