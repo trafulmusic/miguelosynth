@@ -531,24 +531,30 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // nobody has heard anything yet
     const bool isFirst = isFirstBlock;
     isFirstBlock = isFirst && numSamples == 0;
+    auto previous = seenFromHost;
     for (auto m = hostAutomation.getMoves().crbegin(); m != hostAutomation.getMoves().crend(); ++m)
     {
         const auto k = (size_t) m->param;
         snapshot[k] = isFirst && m->start == 0 ? params[k]->convertFrom0to1 (m->position) : before[k];
         seenFromHost[k] = fromHost[k].load(); // this one moves in playUntil()
     }
-    const auto held = midiMap.apply (moves, snapshot.data());
-    for (size_t i = 0; i < movedAt.size(); ++i) // the parameters without times: the host has moved them, and that can be heard
+    auto held = midiMap.apply (moves, snapshot.data());
+    if (isNonRealtime() && playsLatestProgram()) held.reset(); // what the host sends for these is still for the sound before: see setAutomated()
+    // The parameters without times: the host has moved them, and that can be heard, or only a controller hides it
+    for (size_t i = 0; i < movedAt.size(); ++i)
         if (const float position = fromHost[i].load(); ! juce::exactlyEqual (std::exchange (seenFromHost[i], position), position)
-                                                       && ! juce::exactlyEqual (snapshot[i], before[i])) movedAt[i] = blockFrom;
+                                                       && (held[i] || ! juce::exactlyEqual (snapshot[i], before[i]))) movedAt[i] = blockFrom;
     if (isFirst) // nothing is moving yet
     {
         movedAt.fill (std::numeric_limits<int>::min());
         if (! isLoading)
             for (auto& position : automated) position.store (kNotAutomated);
     }
-    for (auto& m : hostAutomation.getMoves()) // in an export that plays the next sound already they are for the one before: see setAutomated()
-        m.isCrossedOut = held[(size_t) m.param] && ! (playsLatestProgram() && isNonRealtime());
+    for (auto& m : hostAutomation.getMoves())
+    {
+        m.isCrossedOut = held[(size_t) m.param];
+        m.isHidden = ! juce::exactlyEqual (std::exchange (previous[(size_t) m.param], m.position), m.position) && m.isCrossedOut;
+    }
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 

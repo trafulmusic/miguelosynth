@@ -934,6 +934,45 @@ TEST_CASE ("automation: in an export, a controller before a program change hides
         for (const auto& points : { jump, curve }) CHECK_NEAR (play (points, 2000, true, isStep), 0.0, 0.01);
     }
     CHECK_NEAR (play ({ { 1300, 0.5f }, { 1400, 0.25f } }, 2000, false, true, 1350), 0.25, 0.01); // it was at half already, so it was not moving there
+
+    // A controller from some blocks before has the last word, too, as long as a program from the host's list is not loaded
+    for (const bool hasTimes : { false, true })
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        const auto move = [&rig, hasTimes] (float position, const juce::MidiBuffer& events = {})
+        {
+            if (hasTimes) rig.send (volume, { { 511, position } });
+            else          rig.synth.getParam (volume).setValueNotifyingHost (position);
+            rig.play (512, events);
+        };
+        rig.play (1024, at (0, note));
+        std::thread ([&] { rig.synth.setCurrentProgram (programs.full); }).join();
+        rig.play (512, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0)));
+        for (const float position : { 0.9f, 0.8f, 0.7f })
+        {
+            move (position);
+            CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), 0.0, 0.01);
+        }
+        move (0.6f, at (300, juce::MidiMessage::programChange (1, programs.half)));
+        move (0.3f);
+        rig.play (1024);
+        CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), 0.5, 0.01);
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
+    }
+
+    // What the host only repeats is no move, so nothing goes on after the second program
+    Rig rig (true);
+    const HalfAndFull programs (rig.synth);
+    rig.synth.getPresets().loadProgram (programs.half);
+    rig.play (1024, at (0, note));
+    rig.send (volume, { { 100, 0.5f }, { 700, 0.25f } }, true);
+    auto midi = at (200, juce::MidiMessage::programChange (1, programs.full));
+    midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 600);
+    rig.play (1024, midi);
+    rig.play (1024);
+    CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), 0.25, 0.01);
 }
 
 TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")
@@ -950,23 +989,27 @@ TEST_CASE ("automation: with one value per block, an export goes on with the sec
     play (full, 1.0f, at (0, note));
     for (int i = 0; i < 5; ++i) play (full, -1.0f);
     const auto position = [&] (const Rig& rig) { return gainAt (rig.sound, full.sound, rig.sound.size() - 64); }; // in the end
-    for (const auto& [isTwice, next] : { std::pair { false, -1.0f }, { false, 0.25f }, { true, 0.25f } })
-    {
-        Rig rig (true);
-        const HalfAndFull programs (rig.synth);
-        const auto program = at (1000, juce::MidiMessage::programChange (1, programs.half));
-        play (rig, 1.0f, at (0, note));
-        play (rig, 0.8f, program);
-        play (rig, 0.0f, isTwice ? program : juce::MidiBuffer()); // this value is not heard, so it does not look like a curve that goes on
-        CHECK_NEAR (position (rig), 0.5, 0.01);
-        play (rig, next);
-        const float expected = next < 0.0f ? 0.5f : next;
-        CHECK_NEAR (position (rig), expected, 0.01);
-        rig.synth.update();
-        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * expected, 1.0e-3f);
-        play (rig, -1.0f);
-        CHECK_NEAR (position (rig), expected, 0.01);
-    }
+    for (const bool hasController : { false, true })
+        for (const auto& [isTwice, next] : { std::pair { false, -1.0f }, { false, 0.25f }, { true, 0.25f } })
+        {
+            Rig rig (true);
+            const HalfAndFull programs (rig.synth);
+            const auto program = at (1000, juce::MidiMessage::programChange (1, programs.half));
+            auto events = program;
+            if (hasController) events.addEvent (juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 127), 1500);
+            const float sound = hasController && ! isTwice ? 1.0f : 0.5f;
+            play (rig, 0.9f, at (0, note));
+            play (rig, 0.8f, events);
+            play (rig, 0.0f, isTwice ? program : juce::MidiBuffer()); // this value is not heard, so it does not look like a curve that goes on
+            CHECK_NEAR (position (rig), sound, 0.01);
+            play (rig, next);
+            const float expected = next < 0.0f ? sound : next;
+            CHECK_NEAR (position (rig), expected, 0.01);
+            rig.synth.update();
+            CHECK_NEAR (rig.synth.getValue (volume), 100.0f * expected, 1.0e-3f);
+            play (rig, -1.0f);
+            CHECK_NEAR (position (rig), expected, 0.01);
+        }
 }
 
 TEST_CASE ("automation: an export that ends with a program change leaves the synth with that program")
