@@ -1082,19 +1082,47 @@ TEST_CASE ("automation: in an export, what a VST3 host only gives back counts fo
         CHECK_NEAR (rig.synth.getValue (volume), isExport ? 100.0f : 50.0f, 1.0e-3f);
     }
 
+    // By chance the first point of a curve is what the host has just heard, and the rest of that program comes back after the next one
+    const int cutoff = filterParam (0, FltCutoff), delay = delayParam (DlyOn);
+    Rig rig (true);
+    int first = 0, second = 0;
+    for (int* program : { &first, &second })
+    {
+        const bool isFirst = program == &first;
+        rig.synth.setValue (volume, isFirst ? 50.0f : 100.0f);
+        rig.synth.setValue (cutoff, isFirst ? 500.0f : 8000.0f);
+        rig.synth.setValue (delay, isFirst ? 1.0f : 0.0f);
+        CHECK (rig.synth.getPresets().saveUserPreset (isFirst ? "First" : "Second", "Bass", {}, {}, "Automation", true).wasOk());
+        *program = rig.synth.getPresets().getCurrentProgram();
+    }
+    rig.synth.prepareToPlay (48000.0, 4096);
+    Echo host (rig);
+    rig.play (1024, at (0, juce::MidiMessage::programChange (1, first)));
+    rig.synth.update();
+    REQUIRE (host.heard.size() == 3);
+    host.move (delay, { { 300, 1.0f } });
+    rig.play (1024);
+    rig.play (1024, at (0, juce::MidiMessage::programChange (1, second)));
+    host.giveBack();
+    rig.play (1024);
+    rig.synth.update();
+    CHECK (rig.synth.getPresets().getCurrent().name == "Second");
+    CHECK_NEAR (rig.synth.getValue (volume), 100.0f, 1.0e-3f);
+    CHECK_NEAR (rig.synth.getValue (cutoff), 8000.0f, 1.0f);
+
     // What the host has heard before an export does not matter: nothing has happened since then. Nor does it while playing
     enum { startsAnew, goesOn, isPlaying };
     for (const int how : { startsAnew, goesOn, isPlaying })
     {
-        Rig rig;
-        const HalfAndFull programs (rig.synth);
-        for (const int program : { programs.half, programs.full }) rig.synth.getPresets().loadProgram (program);
-        if (how == goesOn) rig.play (1024);
-        rig.synth.setNonRealtime (how != isPlaying);
-        if (how == startsAnew) rig.synth.prepareToPlay (48000.0, 4096);
-        rig.send (volume, { { 0, 0.5f } });
-        rig.play (1024);
-        CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
+        Rig later;
+        const HalfAndFull programs (later.synth);
+        for (const int program : { programs.half, programs.full }) later.synth.getPresets().loadProgram (program);
+        if (how == goesOn) later.play (1024);
+        later.synth.setNonRealtime (how != isPlaying);
+        if (how == startsAnew) later.synth.prepareToPlay (48000.0, 4096);
+        later.send (volume, { { 0, 0.5f } });
+        later.play (1024);
+        CHECK_NEAR (later.synth.getValue (volume), 50.0f, 1.0e-3f);
     }
 }
 
@@ -1163,6 +1191,29 @@ TEST_CASE ("automation: what a VST3 host gives back is told from its own points"
     CHECK (echo.contains (volume, 0, 0.25f));
     playBlocks (1);
     CHECK (echo.contains (volume + 1, 0, 0.5f));
+
+    // Nor do those of other parameters, for the host may keep to its own automation there. But one alone is the first point of a curve
+    for (const bool isAlone : { false, true })
+    {
+        echo.clear();
+        tell();
+        for (int param = 0; param < 10; ++param)
+            if (isAlone ? param == 7 : param != 3) CHECK (echo.contains (param, 100, 0.5f));
+        playBlocks (1);
+        CHECK (echo.contains (3, 0, 0.5f) == isAlone);
+    }
+    for (const int inOneBlock : { 1, 6 }) // also where they come back little by little, and one has a curve of its own
+    {
+        echo.clear();
+        CHECK (! echo.contains (0, 5, 0.9f));
+        tell();
+        int number = 0;
+        for (const int param : { 8, 0, 1, 2, 3, 4, 5, 6, 7, 9 })
+        {
+            CHECK (echo.contains (param, 0, 0.5f));
+            if (++number % inOneBlock == 0) playBlocks (1);
+        }
+    }
 
     // Nothing comes after a long time. This host does not give back what it moves itself
     echo.clear();
