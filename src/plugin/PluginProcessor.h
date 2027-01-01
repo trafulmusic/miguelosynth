@@ -149,6 +149,8 @@ private:
     bool isProgramNew = false; // it came in this block
     std::array<int64_t, (size_t) kNumParams> movedAt {}; // by the host, in samples like the start of this block
     int64_t blockFrom = 0;
+    std::array<std::atomic<float>, (size_t) kNumParams> fromHost {}; // where it has put each parameter last. Written on any thread
+    std::array<float, (size_t) kNumParams> seenFromHost {};          // the same as the audio thread knows it
     HostEcho hostEcho;
     bool playsNextSound = false, nextSoundMovesWheel = false;
     std::atomic<float> guiPitchBend { 0.0f }, guiModWheel { 0.0f };

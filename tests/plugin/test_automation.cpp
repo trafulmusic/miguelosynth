@@ -529,6 +529,24 @@ TEST_CASE ("automation: a controller moves what the Sync switch shows at that mo
     CHECK (first >= 800 && first < 816);
 }
 
+TEST_CASE ("automation: in an export, a controller has moved one half of a pair, and the other one is free")
+{
+    const int rate = lfoParam (0, LfoRate), division = lfoParam (0, LfoDivision), sync = lfoParam (0, LfoSync);
+    for (const int moved : { rate, division })
+    {
+        Rig rig (true);
+        rig.synth.setValue (sync, moved == rate ? 0.0f : 1.0f);
+        rig.play (1024, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127)));
+        rig.send (moved == rate ? division : rate, { { 500, 0.25f } });
+        rig.play (1024);
+        rig.send (sync, { { 500, moved == rate ? 1.0f : 0.0f } }); // now the other one sounds
+        rig.play (1024);
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getParam (moved).getValue(), 1.0f, 1.0e-3f);
+        CHECK_NEAR (rig.synth.getParam (moved == rate ? division : rate).getValue(), 0.25f, 0.05f); // a division is a step
+    }
+}
+
 TEST_CASE ("automation: a program change in an export ends what is moving, unless that goes on for longer")
 {
     // The program change comes at sample 400 of the third block, which the host can send in two, and the level is that of the sixth one
@@ -715,6 +733,32 @@ TEST_CASE ("automation: in an export, a controller right after a program change 
     for (const int kind : { asLines, asSteps, withoutTimes }) CHECK_NEAR (play (kind, { { 100, 0.7f } }, -1, false), 0.7, 0.01); // no such program
 }
 
+TEST_CASE ("automation: in an export, a controller before a program change does not hold back what the host moves after it")
+{
+    // All in one block: the controller is for the sound before, unless the volume is locked
+    Rig full;
+    full.synth.setValue (volume, 100.0f);
+    full.play (1024, at (0, note));
+    full.play (4096);
+    for (const bool isLocked : { false, true })
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.synth.getPresets().setLocked ({ volume }, isLocked);
+        rig.play (1024, at (0, note));
+        rig.send (volume, { { 699, 1.0f }, { 700, 0.25f } });
+        auto midi = at (100, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
+        midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 400);
+        for (const auto& events : { midi, juce::MidiBuffer() })
+        {
+            rig.play (2048, events);
+            CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), isLocked ? 0.0 : 0.25, 0.01);
+        }
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getValue (volume), isLocked ? 0.0f : 25.0f, 1.0e-3f);
+    }
+}
+
 TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")
 {
     // AU and LV2 hosts send no times. The volume is moving when the program changes, and the next value may be the end of that,
@@ -767,6 +811,19 @@ TEST_CASE ("automation: an export that ends with a program change leaves the syn
         CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
     }
 
+    // In real time a controller has the last word again, though the program is not loaded yet
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.play (1024, at (0, note));
+        rig.play (1024, at (1000, juce::MidiMessage::programChange (1, programs.half)));
+        rig.synth.setNonRealtime (false);
+        rig.play (1024, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0)));
+        rig.send (volume, { { 500, 0.8f }, { 1023, 0.7f } });
+        rig.play (1024);
+        CHECK_LT (peak (rig.sound, rig.sound.size() - 1024, 1024), 1.0e-6);
+    }
+
     // What has been automated since then stays, too, also if the song starts anew before the program is loaded
     Rig rig (true);
     const HalfAndFull programs (rig.synth);
@@ -800,6 +857,39 @@ TEST_CASE ("automation: no controller and no knob holds back a program in an exp
             rig.synth.update();
             CHECK (rig.synth.getPresets().getCurrent().name == (move % 2 == 0 ? "Half" : "Full"));
         }
+}
+
+TEST_CASE ("automation: a program change in an export ends a curve, however slow or new, but not what comes after a controller")
+{
+    const auto play = [] (int param, const std::vector<float>& curve, float after, int controller = -1)
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        rig.synth.prepareToPlay (48000.0, 4096);
+        for (const float position : curve) // one value per block, as AU and LV2 hosts do it
+        {
+            rig.play (512);
+            rig.synth.getParam (param).setValueNotifyingHost (position);
+        }
+        if (controller >= 0)
+        {
+            rig.play (2048);
+            rig.play (512, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (param), controller)));
+            rig.synth.update(); // the parameter is so close that it stays where it is
+        }
+        rig.play (512, at (400, juce::MidiMessage::programChange (1, programs.half)));
+        rig.synth.getParam (param).setValueNotifyingHost (after);
+        for (int i = 0; i < 4; ++i) rig.play (512);
+        rig.synth.update();
+        CHECK (rig.synth.getPresets().getCurrent().name == "Half");
+        return rig.synth.getParam (param).getValue();
+    };
+    std::vector<float> slow (20);
+    for (size_t i = 0; i < slow.size(); ++i) slow[i] = 0.9f + (float) i / 4194304.0f; // it would need half a day from one end to the other
+    CHECK_NEAR (play (volume, slow, 0.90001f), 0.5f, 1.0e-5f);
+    const int cutoff = filterParam (0, FltCutoff);
+    CHECK_NEAR (play (cutoff, { 0.0f }, 0.01f), Rig().synth.getParam (cutoff).getValue(), 1.0e-5f); // the first value of all
+    for (const float distance : { 0.0f, 3.0e-6f, 9.0e-5f }) CHECK_NEAR (play (volume, { 64.0f / 127.0f + distance }, 0.9f, 64), 0.9f, 1.0e-5f);
 }
 
 TEST_CASE ("automation: in an export, what a VST3 host only gives back counts for nothing")
@@ -977,6 +1067,22 @@ TEST_CASE ("automation: the host does not get it back")
         CHECK (host.changes == 0);
     }
     rig.synth.removeListener (&host);
+}
+
+TEST_CASE ("automation: what a controller has moved is no curve of the host, also when the timers stand still")
+{
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+    Rig rig (true);
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    const HalfAndFull programs (rig.synth);
+    juce::Thread::sleep (550);
+    rig.play (1024, at (0, note));
+    rig.play (1024, at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 30)));
+    CHECK_NEAR (rig.synth.getValue (volume), 100.0f * 30.0f / 127.0f, 1.0e-3f);
+    rig.play (1024, at (1000, juce::MidiMessage::programChange (1, programs.half)));
+    rig.send (volume, { { 100, 0.9f } }); // so this is for the new sound
+    for (int i = 0; i < 2; ++i) rig.play (1024);
+    CHECK_NEAR (rig.synth.getValue (volume), 90.0f, 1.0e-3f);
 }
 #endif
 

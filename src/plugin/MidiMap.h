@@ -50,14 +50,15 @@ public:
 
     //==== Audio thread. The values are those of all parameters, in real units, as the engine takes them.
     /** A controller has moved. Puts the new value among the others and returns the index of the parameter, or -1.
-        While learning, the controller is only noted. */
-    int handleController (int cc, int value0to127, float* values) noexcept;
+        While learning, the controller is only noted. In an export, which plays a new program at once, the move is for that parameter
+        whatever happens to its Sync switch later. While playing, the move may come just before the program that it is for. */
+    int handleController (int cc, int value0to127, float* values, bool isExport) noexcept;
 
     /** Moves that have not reached the parameters yet: a position from 0 to 127 per controller, -1 for none.
         A move leaves this queue after it has reached its parameter. So who reads the queue first and the
         parameters second, and puts the moves on top, never gets an old value.
-        Above the lowest seven bits every move has a number of its own: after a program change, songs often
-        send the same position again, and that one must not leave together with the one before. */
+        Above the lowest seven bits is the parameter, if it is certain, and every move has a number of its own: after a
+        program change, songs often send the same position again, and that one must not leave together with the one before. */
     using Moves = std::array<int, 128>;
     Moves getPendingMoves() const noexcept;
     /** Returns the parameters that they have put there. */

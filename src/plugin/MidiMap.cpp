@@ -25,13 +25,20 @@ std::array<int, 128> factoryAssignment()
     return found;
 }
 
+constexpr int kParamUnit = 1 << 7, kNumberUnit = 1 << 16; // of a move: see MidiMap::getPendingMoves()
+static_assert ((kNumParams + 1) * kParamUnit <= kNumberUnit);
+
+/** The parameter that a move is for in any case, -1 = that depends on the Sync switch. */
+int certainParam (int move) { return move % kNumberUnit / kParamUnit - 1; }
+
 struct Target { int param = -1; float position = 0.0f; };
 
-/** What a controller at a position from 0 to 127 means while the Sync switches are as they are. */
+/** What a move of a controller means while the Sync switches are as they are. */
 template <typename IsOn>
-Target findTarget (const MidiAssignment& assignment, int cc, int value, const IsOn& isOn)
+Target findTarget (const MidiAssignment& assignment, int cc, int move, const IsOn& isOn)
 {
-    Target target { assignment.getParam (cc), (float) value / 127.0f };
+    const int certain = certainParam (move);
+    Target target { certain >= 0 ? representative (certain) : assignment.getParam (cc), (float) (move % kParamUnit) / 127.0f };
     if (target.param < 0) return target;
 
     const auto& info = paramInfo (target.param);
@@ -39,7 +46,7 @@ Target findTarget (const MidiAssignment& assignment, int cc, int value, const Is
     for (const auto& t : kSyncedTimes)
         if (target.param == t.free)
         {
-            if (isOn (t.sync)) target.param = t.synced;
+            if (certain >= 0 ? certain == t.synced : isOn (t.sync)) target.param = t.synced;
             // Controllers go from slow to fast, as in the list of note lengths, though this time in milliseconds grows
             else if (t.free == arpParam (ArpTimeMs)) target.position = 1.0f - target.position;
             break;
@@ -147,9 +154,9 @@ MidiMap::MidiMap()
     assignment->load(); // another process may have changed it since the first instance
 }
 
-int MidiMap::handleController (int cc, int value, float* values) noexcept
+int MidiMap::handleController (int cc, int value, float* values, bool isExport) noexcept
 {
-    if (cc < 0 || cc > 127) return -1;
+    if (cc < 0 || cc > 127 || value < 0 || value > 127) return -1;
     if (learning.load (std::memory_order_acquire))
     {
         learnedCc.store (cc, std::memory_order_release);
@@ -159,8 +166,8 @@ int MidiMap::handleController (int cc, int value, float* values) noexcept
     const auto target = findTarget (*assignment, cc, value, [values] (int sync) { return values[sync] >= 0.5f; });
     if (target.param < 0) return -1;
     values[target.param] = hostToValue (paramInfo (target.param), target.position);
-    moveNumber = (moveNumber + 128) & 0x3fffffff;
-    pending[(size_t) cc].store (moveNumber | juce::jlimit (0, 127, value), std::memory_order_release);
+    moveNumber = (moveNumber + 1) % (0x40000000 / kNumberUnit);
+    pending[(size_t) cc].store (moveNumber * kNumberUnit + (isExport ? target.param + 1 : 0) * kParamUnit + value, std::memory_order_release);
     return target.param;
 }
 
@@ -176,7 +183,7 @@ std::bitset<(size_t) kNumParams> MidiMap::apply (const Moves& moves, float* valu
     std::bitset<(size_t) kNumParams> moved;
     for (int cc = 0; cc < 128; ++cc)
         if (const int move = moves[(size_t) cc]; move >= 0)
-            if (const auto target = findTarget (*assignment, cc, move & 127, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
+            if (const auto target = findTarget (*assignment, cc, move, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
             {
                 values[target.param] = hostToValue (paramInfo (target.param), target.position);
                 moved.set ((size_t) target.param);
@@ -199,7 +206,9 @@ void MidiMap::forgetPendingMoves (int param) noexcept
 {
     const int shown = representative (param); // looked up once: in an export this comes with every point of the automation
     for (int cc = 0; cc < 128; ++cc)
-        if (assignment->getParam (cc) == shown) pending[(size_t) cc].store (-1, std::memory_order_release);
+        if (const int move = pending[(size_t) cc].load (std::memory_order_acquire); move >= 0)
+            if (const int certain = certainParam (move); certain >= 0 ? certain == param : assignment->getParam (cc) == shown)
+                pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
 void MidiMap::startLearning()
@@ -241,7 +250,7 @@ void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::Rang
         int move = moves[(size_t) cc];
         if (move < 0 || pending[(size_t) cc].load (std::memory_order_acquire) < 0) continue; // the second one: forgotten since then
 
-        const auto target = findTarget (*assignment, cc, move & 127, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
+        const auto target = findTarget (*assignment, cc, move, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
         if (target.param >= 0)
             if (auto* p = params[(size_t) target.param]; std::fabs (p->getValue() - target.position) > 1.0e-4f)
             {

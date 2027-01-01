@@ -17,8 +17,8 @@ class HostAutomation
 {
 public:
     /** The parameter goes to its position in a line from one sample to another, which may be one of the next block. If they are the same, it
-        jumps. The parameter -1 means that whoever plays the moves has crossed out this one. The host's point was at the time. */
-    struct Move { int start, end, param; float position; int number, time; };
+        jumps. The host's point was at the time. Whoever plays the moves may cross one out. */
+    struct Move { int start, end, param; float position; int number, time; bool isCrossedOut = false; };
 
     HostAutomation();
     /** Starts afresh. The engine takes so many samples for a jump. */
