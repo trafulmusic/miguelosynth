@@ -506,8 +506,13 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             for (auto& position : automated) position.store (kNotAutomated);
     }
     else
-        for (size_t i = 0; i < snapshot.size(); ++i) // the parameters without times. A program that has been loaded is no move
-            if (! juce::exactlyEqual (snapshot[i], before[i]) && ! juce::exactlyEqual (automated[i].load(), kNotAutomated)) movedAt[i] = blockFrom;
+        for (size_t i = 0; i < snapshot.size(); ++i) // the parameters without times
+        {
+            // A program that has been loaded is no move, nor is a parameter that has followed its controller, to all but the last bits
+            const auto position = [&info = paramInfo ((int) i)] (float value) { return valueToNormalised (info, value); };
+            if (! juce::exactlyEqual (snapshot[i], before[i]) && ! juce::exactlyEqual (automated[i].load(), kNotAutomated)
+                && std::fabs (position (snapshot[i]) - position (before[i])) > 1.0e-6f) movedAt[i] = blockFrom;
+        }
     for (auto& m : hostAutomation.getMoves())
         if (held[(size_t) m.param]) m.param = -1;
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew

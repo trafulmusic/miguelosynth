@@ -728,17 +728,20 @@ TEST_CASE ("automation: no controller and no knob holds back a program in an exp
     const HalfAndFull programs (rig.synth);
     const int cc = rig.synth.getMidiMap().getCcFor (volume);
     REQUIRE (cc >= 0);
-    for (int move = 0; move < 128; ++move)
-    {
-        rig.synth.setValue (volume, 70.0f); // before the export somebody has turned it
-        rig.synth.prepareToPlay (48000.0, 4096);
-        rig.play (64);
-        rig.play (64, at (0, juce::MidiMessage::controllerEvent (1, cc, move)));
-        rig.synth.update(); // the parameter follows, to all but the last bits
-        rig.play (64, at (0, juce::MidiMessage::programChange (1, move % 2 == 0 ? programs.half : programs.full)));
-        rig.synth.update();
-        CHECK (rig.synth.getPresets().getCurrent().name == (move % 2 == 0 ? "Half" : "Full"));
-    }
+    for (const bool wasAutomated : { false, true })
+        for (int move = 0; move < 128; ++move)
+        {
+            rig.synth.setValue (volume, 70.0f); // before the export somebody has turned it
+            rig.synth.prepareToPlay (48000.0, 4096);
+            rig.play (64);
+            if (wasAutomated) rig.send (volume, { { 0, 0.9f } }); // a curve that is long over
+            rig.play (2048);
+            rig.play (64, at (0, juce::MidiMessage::controllerEvent (1, cc, move)));
+            rig.synth.update(); // the parameter follows, to all but the last bits
+            rig.play (64, at (0, juce::MidiMessage::programChange (1, move % 2 == 0 ? programs.half : programs.full)));
+            rig.synth.update();
+            CHECK (rig.synth.getPresets().getCurrent().name == (move % 2 == 0 ? "Half" : "Full"));
+        }
 }
 
 TEST_CASE ("automation: the amp envelopes are linked at the sample of the switch")
