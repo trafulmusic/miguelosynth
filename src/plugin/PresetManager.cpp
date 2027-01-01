@@ -216,7 +216,7 @@ void PresetManager::setParameters (const Values& values)
     for (int i = 0; i < kNumParams; ++i)
     {
         const auto& info = paramInfo (i);
-        if (! info.inPreset || isNewer (i)) continue;
+        if (! info.inPreset || isNewer (i) || (leavesLocked && locks.isLocked (i))) continue;
 
         // What stays as it is stays out of the automation that a host may be recording
         auto& param = *apvts.getParameter (juce::String (info.id));
@@ -243,7 +243,10 @@ void PresetManager::use (PresetInfo p, bool isListed, const juce::String& undoNa
 
     auto values = p.values;
     locks.keep (captureCurrent().data(), values.data());
-    apply (values, undoName);
+    {
+        const juce::ScopedValueSetter<bool> isNewSound (leavesLocked, true); // the host may be moving what is locked at this moment
+        apply (values, undoName);
+    }
     undoManager.perform (new Change (*this, { getCurrent(), listed }, { std::move (p), isListed }));
     undoManager.beginNewTransaction(); // what a switch or a controller changes from now on is another step
 }

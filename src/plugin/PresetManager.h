@@ -144,7 +144,7 @@ private:
     std::atomic<int> loadCount { 0 }, namesVersion { 0 };
     ParamLocks locks;
     Side other;                                      // the one that A/B switches to
-    bool showingB = false, modified = false;
+    bool showingB = false, modified = false, leavesLocked = false;
     std::atomic<juce::Thread::ThreadID> applying { nullptr };
     std::atomic<bool> parametersTouched { false }, wheelMoved { false };
     juce::CriticalSection lock;

@@ -493,6 +493,59 @@ TEST_CASE ("presets: a locked parameter that keeps its value does not get into t
     CHECK (std::accumulate (host.moves.begin(), host.moves.end(), 0) == 0);
 }
 
+TEST_CASE ("presets: what the host moves while a sound is loaded stays there if it is locked")
+{
+    const CleanFolder clean;
+    struct Host final : juce::AudioProcessorListener
+    {
+        explicit Host (MigueloProcessor& s) : synth (s) { synth.addListener (this); }
+        ~Host() override { synth.removeListener (this); }
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int param, float) override
+        {
+            if (param != oscParam (0, OscVolume)) return;
+            std::thread ([this]
+            {
+                auto& locked = synth.getParam (mixerParam (MixMain));
+                if (synth.addAutomation (mixerParam (MixMain), 0, 0.9f, false)) locked.setValueNotifyingHost (0.9f);
+            }).join();
+        }
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        MigueloProcessor& synth;
+    };
+    enum { byHand, fromList, byMidi };
+    for (const bool isExport : { false, true })
+        for (const int how : { byHand, fromList, byMidi })
+        {
+            MigueloProcessor synth;
+            synth.setNonRealtime (isExport);
+            synth.prepareToPlay (48000.0, 512);
+            auto& m = synth.getPresets();
+            m.initPatch();
+            synth.setValue (oscParam (0, OscVolume), 20.0f);
+            synth.setValue (mixerParam (MixMain), 50.0f);
+            m.setLocked ({ mixerParam (MixMain) }, true);
+            m.update();
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            synth.processBlock (audio, midi);
+            {
+                const Host host (synth);
+                if (how == byHand)   m.load (0);
+                if (how == fromList) synth.setCurrentProgram (0);
+                if (how == byMidi)
+                {
+                    midi.addEvent (juce::MidiMessage::programChange (1, 0), 0);
+                    synth.processBlock (audio, midi);
+                    synth.update();
+                }
+            }
+            synth.processBlock (audio, midi);
+            synth.update();
+            CHECK (m.getCurrentProgram() == 0 && ! juce::exactlyEqual (synth.getValue (oscParam (0, OscVolume)), 20.0f));
+            CHECK_NEAR (synth.getValue (mixerParam (MixMain)), 90.0f, 1.0e-3f);
+        }
+}
+
 TEST_CASE ("presets: a controller moves what is locked, also right before a program change")
 {
     const int main = mixerParam (MixMain); // controller 7
