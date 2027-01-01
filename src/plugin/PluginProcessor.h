@@ -109,7 +109,7 @@ private:
     void timerCallback() override { update(); }
     void parameterValueChanged (int index, float position) override;
     void parameterGestureChanged (int index, bool starts) override;
-    void setAutomated (int param, float position) noexcept;
+    void setAutomated (int param, float position, bool isSoundBeforeOver) noexcept;
     void readParameters() noexcept;
     void handleMidi (const juce::MidiMessage&);
     void playUntil (int end, float* left, float* right) noexcept;

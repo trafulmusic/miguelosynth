@@ -163,20 +163,23 @@ void MigueloProcessor::parameterGestureChanged (int index, bool starts)
 void MigueloProcessor::parameterValueChanged (int index, float position)
 {
     const bool isPuttingBack = programIsLoading.load() && juce::MessageManager::existsAndIsCurrentThread(); // see loadPendingProgram()
-    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack) setAutomated (index, position);
+    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack) setAutomated (index, position, pendingProgram.load() < kNotYet);
 }
 
 void MigueloProcessor::addAutomation (int param, int time, float position, bool isStep) noexcept
 {
     hostAutomation.add (param, time, position, isStep);
     // The wrapper says nothing if the parameter is there already, and a program may be loaded before the block starts
-    if (isNonRealtime() && juce::isPositiveAndBelow (param, kNumParams)) setAutomated (param, position);
+    if (isNonRealtime() && juce::isPositiveAndBelow (param, kNumParams)) setAutomated (param, position, time >= soundBeforeEnds);
 }
 
-void MigueloProcessor::setAutomated (int param, float position) noexcept
+void MigueloProcessor::setAutomated (int param, float position, bool isSoundBeforeOver) noexcept
 {
-    if (isNonRealtime()) midiMap.forgetPendingMoves (param); // an export is far ahead of the timer, which passes them on
-    if (auto& latest = automated[(size_t) param]; latest.load() > kIsIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
+    auto& latest = automated[(size_t) param];
+    const bool isIgnored = latest.load() <= kIsIgnored;
+    // An export is far ahead of the timer, which passes on what the controllers have moved. This is later, unless it is still for the sound before
+    if (isNonRealtime() && (isSoundBeforeOver || ! isIgnored)) midiMap.forgetPendingMoves (param);
+    if (! isIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
 }
 
 void MigueloProcessor::setValue (int index, float realValue)
@@ -514,7 +517,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 && std::fabs (position (snapshot[i]) - position (before[i])) > 1.0e-6f) movedAt[i] = blockFrom;
         }
     for (auto& m : hostAutomation.getMoves())
-        if (held[(size_t) m.param]) m.param = -1;
+        if (held[(size_t) m.param] && ! playsNextSound) m.param = -1; // otherwise they are for the sound before: see setAutomated()
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 

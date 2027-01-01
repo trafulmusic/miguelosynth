@@ -657,6 +657,44 @@ TEST_CASE ("automation: what an export has already goes on when its program is l
         }
 }
 
+TEST_CASE ("automation: in an export, a controller right after a program change stays, though the host still ends its curve")
+{
+    // The volume is moving when the program changes at sample 400 of the second block, and what comes until sample 176 of the third one
+    // is the end of that
+    Rig full;
+    full.synth.setValue (volume, 100.0f);
+    full.play (1024, at (0, note));
+    for (int i = 0; i < 4; ++i) full.play (1024);
+    enum { asLines, asSteps, withoutTimes };
+    const auto play = [&full] (int kind, const Points& next, int nextProgramAt = -1, bool isThere = true)
+    {
+        Rig rig (true);
+        const HalfAndFull programs (rig.synth);
+        const int cc = rig.synth.getMidiMap().getCcFor (volume);
+        const auto send = [&] (const Points& points)
+        {
+            if (kind == withoutTimes) rig.synth.getParam (volume).setValueNotifyingHost (points.back().position); // AU and LV2 hosts
+            else                      rig.send (volume, points, kind == asSteps);
+        };
+        rig.play (1024, at (0, note));
+        send ({ { 300, 0.9f } });
+        auto midi = at (400, juce::MidiMessage::programChange (1, isThere ? programs.half : 100));
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, cc, 0), 410);
+        rig.play (1024, midi);
+        send (next);
+        rig.play (1024, nextProgramAt < 0 ? juce::MidiBuffer() : at (nextProgramAt, juce::MidiMessage::programChange (1, programs.full)));
+        for (int i = 0; i < 2; ++i) rig.play (1024);
+        const double heard = gainAt (rig.sound, full.sound, rig.sound.size() - 64);
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0 * heard, 1.0);
+        return heard;
+    };
+    for (const int kind : { asLines, asSteps, withoutTimes }) CHECK_NEAR (play (kind, { { 100, 0.8f } }), 0.0, 1.0e-6);
+    for (const int kind : { asLines, asSteps }) CHECK_NEAR (play (kind, { { 100, 0.8f }, { 500, 0.7f } }), 0.7, 0.01); // longer than that
+    CHECK_NEAR (play (asSteps, { { 175, 0.7f } }, 140), 0.7, 0.01); // and here the curve is over before the next program change
+    for (const int kind : { asLines, asSteps, withoutTimes }) CHECK_NEAR (play (kind, { { 100, 0.7f } }, -1, false), 0.7, 0.01); // no such program
+}
+
 TEST_CASE ("automation: with one value per block, an export goes on with the second one after a program change")
 {
     // AU and LV2 hosts send no times. The volume is moving when the program changes, and the next value may be the end of that,
