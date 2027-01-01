@@ -34,13 +34,15 @@ struct Rig
         synth.prepareToPlay (48000.0, 4096);
     }
 
-    /** As the wrappers do it: first the points with their times, then the parameter takes the last one, if it is not there already.
-        A step is what CLAP hosts send. */
+    /** As the wrappers do it: first the points with their times, then the parameter takes the last one that counts, if it is not there
+        already. A step is what CLAP hosts send. */
     void send (int param, const Points& points, bool isStep = false)
     {
-        for (const auto& p : points) synth.addAutomation (param, p.time, p.position, isStep);
         auto& target = synth.getParam (param);
-        if (const float last = points.back().position; ! juce::exactlyEqual (target.getValue(), last)) target.setValueNotifyingHost (last);
+        float last = target.getValue();
+        for (const auto& p : points)
+            if (synth.addAutomation (param, p.time, p.position, isStep)) last = p.position;
+        if (! juce::exactlyEqual (target.getValue(), last)) target.setValueNotifyingHost (last);
     }
 
     void play (int samples, const juce::MidiBuffer& events = {})
@@ -65,6 +67,24 @@ struct HalfAndFull
         }
     }
     int half = 0, full = 0;
+};
+
+/** A VST3 host gives the processor what it hears from the plugin. */
+struct Echo final : juce::AudioProcessorListener
+{
+    explicit Echo (Rig& r) : rig (r) { rig.synth.addListener (this); }
+    ~Echo() override { rig.synth.removeListener (this); }
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int param, float position) override { if (! isHost) heard.emplace_back (param, position); }
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+    void giveBack (int time = 0)
+    {
+        const juce::ScopedValueSetter<bool> itIsMe (isHost, true);
+        for (const auto& [param, position] : std::exchange (heard, {})) rig.send (param, { { time, position } });
+    }
+
+    Rig& rig;
+    std::vector<std::pair<int, float>> heard;
+    bool isHost = false;
 };
 } // namespace
 
@@ -780,6 +800,135 @@ TEST_CASE ("automation: no controller and no knob holds back a program in an exp
             rig.synth.update();
             CHECK (rig.synth.getPresets().getCurrent().name == (move % 2 == 0 ? "Half" : "Full"));
         }
+}
+
+TEST_CASE ("automation: in an export, what a VST3 host only gives back counts for nothing")
+{
+    // The message thread passes on what a controller has moved. Its echo comes with one of the next blocks, when the controller is somewhere else
+    const auto controller = [] (Rig& rig, int value) { return at (0, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), value)); };
+    const auto isSilent = [] (const Rig& rig) { return peak (rig.sound, rig.sound.size() - 256) < 1.0e-6; };
+    for (const int delay : { 0, 1, 5 })
+    {
+        Rig rig (true);
+        Echo host (rig);
+        rig.play (1024, at (0, note));
+        std::vector<std::pair<int, float>> onTheirWay;
+        for (const int value : { 100, 50 })
+        {
+            rig.play (1024, controller (rig, value));
+            rig.synth.update();
+            REQUIRE (host.heard.size() == 1);
+            onTheirWay.push_back (host.heard.front());
+            host.heard.clear();
+        }
+        rig.play (1024, controller (rig, 0));
+        for (int i = 0; i < delay; ++i) rig.play (1024);
+        for (const auto& value : onTheirWay)
+        {
+            host.heard = { value };
+            host.giveBack();
+            rig.play (1024);
+            CHECK (isSilent (rig));
+        }
+        rig.synth.update();
+        CHECK_NEAR (rig.synth.getValue (volume), 0.0f, 0.0f);
+        host.giveBack();
+        for (int i = 0; i < 2; ++i) rig.play (1024);
+        CHECK (isSilent (rig));
+
+        rig.send (volume, { { 0, onTheirWay.back().second } }); // and this is the host's own, though it is the same value
+        for (int i = 0; i < 2; ++i) rig.play (1024);
+        CHECK (! isSilent (rig));
+        CHECK_NEAR (rig.synth.getValue (volume), 100.0f * 50.0f / 127.0f, 1.0e-3f);
+    }
+
+    // The same with a program. In real time the parameter takes what the host gives it, as in version 1.0
+    for (const bool isExport : { true, false })
+    {
+        Rig rig (isExport);
+        const HalfAndFull programs (rig.synth);
+        rig.synth.prepareToPlay (48000.0, 4096);
+        rig.play (1024);
+        Echo host (rig);
+        for (const int program : { programs.half, programs.full })
+        {
+            rig.play (1024, at (0, juce::MidiMessage::programChange (1, program)));
+            rig.synth.update();
+        }
+        CHECK (rig.synth.getPresets().getCurrent().name == "Full");
+        REQUIRE (host.heard.size() == 2 && host.heard.front().first == volume);
+        host.heard.pop_back();
+        host.giveBack();
+        rig.play (1024);
+        CHECK_NEAR (rig.synth.getValue (volume), isExport ? 100.0f : 50.0f, 1.0e-3f);
+    }
+
+    // What the host has heard before an export does not matter: nothing has happened since then. Nor does it while playing
+    enum { startsAnew, goesOn, isPlaying };
+    for (const int how : { startsAnew, goesOn, isPlaying })
+    {
+        Rig rig;
+        const HalfAndFull programs (rig.synth);
+        for (const int program : { programs.half, programs.full }) rig.synth.getPresets().loadProgram (program);
+        if (how == goesOn) rig.play (1024);
+        rig.synth.setNonRealtime (how != isPlaying);
+        if (how == startsAnew) rig.synth.prepareToPlay (48000.0, 4096);
+        rig.send (volume, { { 0, 0.5f } });
+        rig.play (1024);
+        CHECK_NEAR (rig.synth.getValue (volume), 50.0f, 1.0e-3f);
+    }
+}
+
+TEST_CASE ("automation: whether a VST3 host gives back what it hears, and when, the first values tell")
+{
+    HostEcho echo;
+    const auto playBlocks = [&echo] (int number) { for (int i = 0; i < number; ++i) echo.blockIsOver(); };
+    const auto wait = [&] // twice the time that a value may take
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            juce::Thread::sleep (110);
+            playBlocks (3);
+        }
+    };
+    const auto tell = [&echo] { for (int param = 0; param < 10; ++param) echo.add (param, 0.5f); }; // such as a program
+
+    // Nothing is known yet: the first sample counts, and a value after which another one has come back does not come any more
+    for (const float position : { 0.25f, 0.5f, 0.75f }) echo.add (volume, position);
+    CHECK (! echo.contains (volume, 0, 0.3f));
+    CHECK (! echo.contains (volume + 1, 0, 0.25f));
+    CHECK (! echo.contains (volume, 1, 0.5f));
+    CHECK (echo.contains (volume, 0, 0.5f));
+    playBlocks (2);
+    CHECK (! echo.contains (volume, 0, 0.25f));
+    CHECK (echo.contains (volume, 0, 0.75f));
+    playBlocks (2);
+    CHECK (! echo.contains (volume, 0, 0.75f));
+
+    // This host does it at another sample
+    echo.clear();
+    tell();
+    for (int param = 0; param < 8; ++param) CHECK (! echo.contains (param, 100, 0.5f));
+    wait();
+    CHECK (! echo.contains (9, 0, 0.5f)); // too late
+    tell();
+    for (int param = 0; param < 8; ++param) CHECK (echo.contains (param, 100, 0.5f));
+
+    // This one does not do it at all, and one of its own points is there by chance
+    echo.clear();
+    tell();
+    CHECK (echo.contains (4, 0, 0.5f));
+    wait();
+    tell();
+    for (int param = 0; param < 10; ++param) CHECK (! echo.contains (param, 0, 0.5f));
+
+    // And one that does it gets more values than there is room for
+    echo.clear();
+    for (int i = 0; i < 3000; ++i) echo.add (i % kNumParams, (float) i / 3000.0f);
+    CHECK (! echo.contains (900 % kNumParams, 0, 900.0f / 3000.0f));
+    CHECK (echo.contains (1000 % kNumParams, 0, 1000.0f / 3000.0f));
+    wait();
+    CHECK (! echo.contains (2999 % kNumParams, 0, 2999.0f / 3000.0f));
 }
 
 TEST_CASE ("automation: the amp envelopes are linked at the sample of the switch")

@@ -17,19 +17,19 @@ namespace miguelo
 class Vst3Programs final : public juce::VST3ClientExtensions
 {
 public:
-    explicit Vst3Programs (std::function<void (int index, int time, float position)> f) : addPoint (std::move (f)) {}
+    explicit Vst3Programs (std::function<bool (int index, int time, float position)> f) : addPoint (std::move (f)) {}
 
     /** To be called whenever the names may have changed, and once before the host reads them. */
     void setNames (const juce::StringArray&);
 
     void setIComponentHandler (Steinberg::FUnknown* h) override { handler = h; }
     /** Without cmake/patch-juce.cmake nobody calls this, and there is only the last point of a block, through the parameter. */
-    void parameterPoint (int index, int time, float position)
+    bool parameterPoint (int index, int time, float position)
        #if JUCE_VST3_PARAMETER_POINTS
         override
        #endif
     {
-        addPoint (index, time, position);
+        return addPoint (index, time, position);
     }
     /** Hosts such as Ardour know a parameter by its place in the list. Bypass and the program are where version 1.0 had them, right after its
         own parameters, and the later ones follow. This, too, needs cmake/patch-juce.cmake. */
@@ -42,7 +42,7 @@ public:
     }
 
 private:
-    std::function<void (int, int, float)> addPoint;
+    std::function<bool (int, int, float)> addPoint;
     Steinberg::FUnknown* handler = nullptr; // the wrapper keeps it alive
     juce::StringArray names;
 };

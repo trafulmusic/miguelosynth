@@ -402,10 +402,10 @@ correct (juce_audio_processors_headless/utilities/juce_VST3ClientExtensions.h
 ]]
 [[    virtual void setIHostApplication  (Steinberg::FUnknown*) {}
 
-    /** Called on the audio thread for every point of the host's automation, in the host's order, before
-        the parameter takes the last one of the block and processBlock() is called.
+    /** Called on the audio thread for every point of the host's automation, in the host's order. The parameter
+        takes the last one of the block for which this returns true, and then processBlock() is called.
     */
-    virtual void parameterPoint (int /*parameterIndex*/, int /*sampleOffset*/, float /*value0to1*/) {}
+    virtual bool parameterPoint (int /*parameterIndex*/, int /*sampleOffset*/, float /*value0to1*/) { return true; }
     #define JUCE_VST3_PARAMETER_POINTS 1
 ]])
 correct (juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
@@ -414,12 +414,20 @@ correct (juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 ]]
 [[                    if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
                     {
+                        auto value = makeOptional ((float) change->value);
+
                         if (auto* extensions = pluginInstance->getVST3ClientExtensions())
+                        {
+                            value = nullopt;
+
                             for (Steinberg::int32 p = 0; p < numPoints; ++p)
                                 if (const auto point = getPointFromQueue (paramQueue, p))
-                                    extensions->parameterPoint (param->getParameterIndex(), point->offsetSamples, (float) point->value);
+                                    if (extensions->parameterPoint (param->getParameterIndex(), point->offsetSamples, (float) point->value))
+                                        value = (float) point->value;
+                        }
 
-                        setValueAndNotifyIfChanged (*param, (float) change->value);
+                        if (value.hasValue())
+                            setValueAndNotifyIfChanged (*param, *value);
                     }
 ]])
 

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "HostAutomation.h"
+#include "HostEcho.h"
 #include "MidiMap.h"
 #include "PresetManager.h"
 #include "Vst3Programs.h"
@@ -98,8 +99,8 @@ public:
 
     juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3Programs; }
     /** Every point of the host's automation in the next block, in the host's order: see HostAutomation. After that, the wrapper moves the
-        parameter, unless it is there already. */
-    void addAutomation (int param, int time, float position, bool isStep) noexcept;
+        parameter, unless it is there already, or this has returned false: then the host has only given back an older value of it. */
+    bool addAutomation (int param, int time, float position, bool isStep) noexcept;
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -148,6 +149,7 @@ private:
     bool isProgramNew = false; // it came in this block
     std::array<int64_t, (size_t) kNumParams> movedAt {}; // by the host, in samples like the start of this block
     int64_t blockFrom = 0;
+    HostEcho hostEcho;
     bool playsNextSound = false, nextSoundMovesWheel = false;
     std::atomic<float> guiPitchBend { 0.0f }, guiModWheel { 0.0f };
     std::atomic<bool> guiPitchBendDirty { false }, guiModWheelDirty { false };
@@ -160,7 +162,7 @@ private:
     size_t nextMove = 0; // of those of hostAutomation
     int playedTo = 0, lastCut = 0; // samples of the block. The cut is one for a jump
     bool isFirstBlock = true;      // since prepareToPlay() or a reset
-    Vst3Programs vst3Programs { [this] (int index, int time, float position) { addAutomation (index, time, position, false); } };
+    Vst3Programs vst3Programs { [this] (int index, int time, float position) { return addAutomation (index, time, position, false); } };
     std::atomic<int> pendingProgram { -1 };
     std::atomic<bool> programIsLoading { false };
     juce::WaitableEvent programLoaded;

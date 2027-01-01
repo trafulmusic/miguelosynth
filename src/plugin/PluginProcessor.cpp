@@ -163,16 +163,19 @@ void MigueloProcessor::parameterGestureChanged (int index, bool starts)
 void MigueloProcessor::parameterValueChanged (int index, float position)
 {
     const bool isPuttingBack = programIsLoading.load() && juce::MessageManager::existsAndIsCurrentThread(); // see loadPendingProgram()
-    if (! presets.isApplying() && ! midiMap.isFlushing() && ! isPuttingBack) setAutomated (index, position, pendingProgram.load() < kNotYet);
+    if (presets.isApplying() || midiMap.isFlushing() || isPuttingBack) hostEcho.add (index, position);
+    else                                                               setAutomated (index, position, pendingProgram.load() < kNotYet);
 }
 
-void MigueloProcessor::addAutomation (int param, int time, float position, bool isStep) noexcept
+bool MigueloProcessor::addAutomation (int param, int time, float position, bool isStep) noexcept
 {
     hostAutomation.add (param, time, position, isStep);
     // The wrapper says nothing if the parameter is there already, and a program may be loaded before the block starts
+    if (isNonRealtime() && ! isStep && hostEcho.contains (param, time, position)) return false; // what has happened since then counts
     if (isNonRealtime() && juce::isPositiveAndBelow (param, kNumParams)) setAutomated (param, position, time >= soundBeforeEnds);
 }
 
+    return true;
 void MigueloProcessor::setAutomated (int param, float position, bool isSoundBeforeOver) noexcept
 {
     auto& latest = automated[(size_t) param];
@@ -225,6 +228,7 @@ void MigueloProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
     endSoundBefore();
     isFirstBlock = true;
     readParameters();
+    hostEcho.clear();
     engine.setParams (snapshot.data()); // hosts ask for the tail before the first block
 }
 
@@ -553,6 +557,8 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     if (soundBeforeEnds == 0) endSoundBefore();
     isProgramNew = false;
 
+    if (isNonRealtime()) hostEcho.blockIsOver();
+    else                 hostEcho.clear();
     midi.clear();
 
    #if JUCE_LINUX || JUCE_BSD
