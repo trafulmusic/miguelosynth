@@ -186,10 +186,12 @@ void MigueloProcessor::setAutomated (int param, float position, bool isSoundBefo
     auto& latest = automated[(size_t) param];
     const bool isIgnored = latest.load() <= kIsIgnored;
     // A program that does not sound yet will be put over this, and after that what the controllers have moved since the program change
-    const bool isLost = isIgnored && pendingProgram.load() < kNotYet && isProgramToCome() && ! presets.getLocks().isLocked (param);
+    const bool isForNow = isIgnored && pendingProgram.load() < kNotYet && isProgramToCome();
+    const bool isLost = isForNow && ! presets.getLocks().isLocked (param);
     // An export is far ahead of the timer, which passes on what they have moved. This is later, unless it is still for the sound before
     if (isNonRealtime() && ! isLost && (isSoundBeforeOver || ! isIgnored)) midiMap.forgetPendingMoves (param, params);
-    if (! isIgnored) latest.store (juce::jlimit (0.0f, 1.0f, position));
+    if (! isIgnored)   latest.store (juce::jlimit (0.0f, 1.0f, position));
+    else if (isForNow) latest.store (kIsForNow);
 }
 
 void MigueloProcessor::setValue (int index, float realValue)
@@ -337,7 +339,9 @@ void MigueloProcessor::putNextSound() noexcept
     for (size_t i = 0; i < values.size(); ++i)
         if (paramInfo ((int) i).inPreset)
         {
-            if (const float position = automated[i].load(); position >= 0.0f) nextSound[i] = params[i]->convertFrom0to1 (position);
+            float position = automated[i].load();
+            if (position <= kIsForNow) position = fromHost[i].load();
+            if (position >= 0.0f) nextSound[i] = params[i]->convertFrom0to1 (position);
             snapshot[i] = nextSound[i];
         }
 }
@@ -381,7 +385,7 @@ void MigueloProcessor::playUntil (int end, float* left, float* right) noexcept
             const bool isNew = ! juce::exactlyEqual (value, snapshot[k]);
             if (isNew && m.start > playedTo) break; // a curve that stays where it is does not cut the block
             if (isNew) movedAt[k] = blockFrom + m.time;
-            if (playsNextSound)
+            if (playsLatestProgram())
             {
                 if (automated[k].load() <= kIsIgnored && m.time < soundBeforeEnds) continue;
                 automated[k].store (hostAutomation.getLatest (m.param)); // a program change in this block has forgotten it
@@ -484,7 +488,7 @@ void MigueloProcessor::handleMidi (const juce::MidiMessage& m)
         else if (cc == 64)  engine.sustainPedal (m.getControllerValue() >= 64);
 
         const auto before = snapshot;
-        const bool isSoundThere = isNonRealtime() && (playsNextSound || ! (isLoading || isProgramToCome()));
+        const bool isSoundThere = isNonRealtime() && (playsLatestProgram() || ! (isLoading || isProgramToCome()));
         if (const int param = midiMap.handleController (cc, m.getControllerValue(), snapshot.data(), isSoundThere); param >= 0)
         {
             float latest = before[(size_t) param];
@@ -543,8 +547,8 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (! isLoading)
             for (auto& position : automated) position.store (kNotAutomated);
     }
-    for (auto& m : hostAutomation.getMoves()) // in an export that is playing the next sound they are for the one before: see setAutomated()
-        m.isCrossedOut = held[(size_t) m.param] && ! (playsNextSound && isNonRealtime());
+    for (auto& m : hostAutomation.getMoves()) // in an export that plays the next sound already they are for the one before: see setAutomated()
+        m.isCrossedOut = held[(size_t) m.param] && ! (playsLatestProgram() && isNonRealtime());
     engine.forceUltra (isNonRealtime() && isExportUltra()); // some hosts say so without starting anew
     engine.setParams (snapshot.data(), numSamples);
 
@@ -574,6 +578,7 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         handleMidi (metadata.getMessage());
     }
     playUntil (numSamples, left, right);
+    if (playsNextSound) nextSound = snapshot; // where it goes on if the host chooses a program from its list
     countHiddenMoves();
     blockFrom += numSamples;
     // Hosts with one value per block send the next one with the next block, however long this one was

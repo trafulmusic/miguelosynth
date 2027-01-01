@@ -550,16 +550,18 @@ TEST_CASE ("automation: a controller moves what the Sync switch shows at that mo
 TEST_CASE ("automation: in an export, a controller has moved one half of a pair, and the other one is free")
 {
     const int rate = lfoParam (0, LfoRate), division = lfoParam (0, LfoDivision), sync = lfoParam (0, LfoSync);
-    for (const bool isAfterProgram : { false, true })
+    for (const int blocksSinceProgram : { -1, 0, 1 }) // -1 = there is none
         for (const int moved : { rate, division })
         {
             Rig rig (true);
             rig.synth.setValue (sync, moved == rate ? 0.0f : 1.0f);
             auto midi = at (100, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (rate), 127));
-            if (isAfterProgram)
+            if (blocksSinceProgram >= 0)
             {
                 CHECK (rig.synth.getPresets().saveUserPreset ("This", "Bass", {}, {}, "Automation", true).wasOk());
-                midi.addEvent (juce::MidiMessage::programChange (1, rig.synth.getPresets().getCurrentProgram()), 0);
+                const auto change = juce::MidiMessage::programChange (1, rig.synth.getPresets().getCurrentProgram());
+                if (blocksSinceProgram > 0) rig.play (1024, at (0, change));
+                else                        midi.addEvent (change, 0);
             }
             rig.play (1024, midi);
             rig.send (moved == rate ? division : rate, { { 500, 0.25f } });
@@ -574,18 +576,18 @@ TEST_CASE ("automation: in an export, a controller has moved one half of a pair,
     // Some programs cannot be played at once and sound when they are loaded: those of a bank that nobody has read yet, and those from the
     // host's list. Which half is meant, such a program tells, also if it is loaded in the middle of the block. And some hosts send the value
     // of their automation with every block: here it is that of the other half
-    enum { notRead, fromList, loadedMeanwhile };
-    for (const int how : { notRead, fromList, loadedMeanwhile })
+    enum { notRead, fromList, loadedMeanwhile, afterAnother };
+    for (const int how : { notRead, fromList, loadedMeanwhile, afterAnother })
         for (const int moved : { rate, division })
             for (const bool isOtherAutomated : { false, true })
             {
                 Rig saved;
-                int program = 0;
+                int program = 0, another = 0;
                 for (const bool isIt : { true, false })
                 {
                     saved.synth.setValue (sync, isIt == (moved == division) ? 1.0f : 0.0f);
                     CHECK (saved.synth.getPresets().saveUserPreset (isIt ? "This" : "Other", "Bass", {}, {}, "Automation", true).wasOk());
-                    if (isIt) program = saved.synth.getPresets().getCurrentProgram();
+                    (isIt ? program : another) = saved.synth.getPresets().getCurrentProgram();
                 }
                 juce::MemoryBlock session;
                 saved.synth.getStateInformation (session);
@@ -604,7 +606,8 @@ TEST_CASE ("automation: in an export, a controller has moved one half of a pair,
                 else
                 {
                     rig.synth.update();
-                    play();
+                    if (how == afterAnother) play (at (0, juce::MidiMessage::programChange (1, another))); // this one is played at once
+                    else                     play();
                     std::thread ([&] { rig.synth.setCurrentProgram (program); }).join();
                     if (how == loadedMeanwhile) rig.synth.setPlayHead (&loader);
                 }
@@ -626,7 +629,8 @@ TEST_CASE ("automation: in an export, a controller has moved one half of a pair,
 TEST_CASE ("automation: in an export, what a program to come will replace does not make a controller be forgotten")
 {
     // The controller moves the volume right after the program change, and the host goes on with its automation until the program is loaded
-    for (const bool isFromList : { false, true }) // or of a bank that nobody has read yet
+    enum { notRead, fromList, afterAnother };
+    for (const int how : { notRead, fromList, afterAnother })
         for (const bool isLocked : { false, true })
         {
             Rig saved;
@@ -638,8 +642,13 @@ TEST_CASE ("automation: in an export, what a program to come will replace does n
             rig.synth.setStateInformation (session.getData(), (int) session.getSize());
             rig.synth.getPresets().setLocked ({ volume }, isLocked);
             auto midi = at (300, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
-            if (isFromList) std::thread ([&] { rig.synth.setCurrentProgram (programs.half); }).join();
-            else            midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 0);
+            if (how == afterAnother) // that one is played at once
+            {
+                rig.synth.update();
+                rig.play (1024, at (0, juce::MidiMessage::programChange (1, programs.full)));
+            }
+            if (how == notRead) midi.addEvent (juce::MidiMessage::programChange (1, programs.half), 0);
+            else                std::thread ([&] { rig.synth.setCurrentProgram (programs.half); }).join();
             rig.play (1024, midi);
             rig.send (volume, { { 100, 0.8f }, { 900, 0.7f } });
             rig.play (1024);
@@ -665,6 +674,40 @@ TEST_CASE ("automation: in an export, what a program to come will replace does n
     rig.synth.update();
     CHECK (rig.synth.getPresets().getCurrent().name == "Half");
     CHECK_NEAR (rig.synth.getValue (volume), 0.0f, 0.0f);
+}
+
+TEST_CASE ("automation: an export plays on until a program from the host's list is loaded")
+{
+    // The program change is played at once, and so is what the host and the controller move after it. Here the next program is from the
+    // list. That takes the place of it all, except for what the controller moves meanwhile, which has the last word until then
+    Rig full;
+    full.synth.setValue (volume, 100.0f);
+    full.play (1024, at (0, note));
+    for (int i = 0; i < 5; ++i) full.play (1024);
+    enum { withoutController, before, after };
+    for (const int time : { 0, 100 })
+        for (const int controller : { withoutController, before, after })
+        {
+            Rig rig (true);
+            const HalfAndFull programs (rig.synth);
+            const auto toBottom = at (200, juce::MidiMessage::controllerEvent (1, rig.synth.getMidiMap().getCcFor (volume), 0));
+            const auto play = [&] (double expected, const juce::MidiBuffer& events = {})
+            {
+                rig.play (1024, events);
+                CHECK_NEAR (gainAt (rig.sound, full.sound, rig.sound.size() - 64), expected, 0.01);
+            };
+            play (1.0, at (0, note));
+            play (0.5, at (0, juce::MidiMessage::programChange (1, programs.half)));
+            rig.send (volume, { { time, 0.6f } });
+            play (controller == before ? 0.0 : 0.6, controller == before ? toBottom : juce::MidiBuffer());
+            std::thread ([&] { rig.synth.setCurrentProgram (programs.full); }).join();
+            play (controller == withoutController ? 0.6 : 0.0, controller == after ? toBottom : juce::MidiBuffer());
+            rig.send (volume, { { time, 0.8f } });
+            for (int i = 0; i < 2; ++i) play (controller == after ? 0.0 : 0.8);
+            rig.synth.update();
+            CHECK (rig.synth.getPresets().getCurrent().name == "Full");
+            CHECK_NEAR (rig.synth.getValue (volume), controller == after ? 0.0f : 100.0f, 1.0e-3f);
+        }
 }
 
 TEST_CASE ("automation: a program change in an export ends what is moving, unless that goes on for longer")

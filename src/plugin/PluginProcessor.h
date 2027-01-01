@@ -121,6 +121,8 @@ private:
     bool hasFixedPrograms() const;
     bool loadPendingProgram();
     bool isProgramToCome() const noexcept { return pendingProgram.load() >= 0 || programIsLoading.load(); }
+    /** An export plays the latest program before it is loaded. But not one from the host's list, nor of a bank that nobody has read yet. */
+    bool playsLatestProgram() const noexcept { return playsNextSound && (pendingProgram.load() >= kNotYet || automated[0].load() > kIsIgnored); }
     static constexpr int kFactoryProgram = 0x10000; // added to the number of a program that is the factory's in any case
     static constexpr int kNotYet = 0x20000;         // and to one that an export plays already, but may not load yet: see soundBeforeEnds
     static constexpr int kUpdatesPerSecond = 60;
@@ -141,8 +143,9 @@ private:
     // Audio thread: every parameter as it was last read, normalised and real; and what the engine gets, with the MIDI controllers' latest moves
     std::array<float, (size_t) kNumParams> positions {}, values {}, snapshot {};
     // An export does not wait until a program is loaded. Until then it plays the next sound instead of what the parameters say, and on top
-    // of it what has been automated since the program change: normalised, or one of these. Written on any thread
-    static constexpr float kNotAutomated = -1.0f, kIsIgnored = -2.0f;
+    // of it what has been automated since the program change: normalised, or one of these. Written on any thread. For now means that it is
+    // where fromHost says until the latest program is loaded, which will be put over it
+    static constexpr float kNotAutomated = -1.0f, kIsIgnored = -2.0f, kIsForNow = -3.0f;
     std::array<float, (size_t) kNumParams> nextSound {};
     std::array<std::atomic<float>, (size_t) kNumParams> automated {};
     // A curve often ends where the program changes, and many hosts say so only with their next step or block. So in an export the sound
