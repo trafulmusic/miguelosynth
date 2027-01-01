@@ -27,6 +27,7 @@ public:
         auto& value = get (end.fetch_add (1));
         value.param.store (param);
         value.position.store (position);
+        value.block.store (block.load());
     }
 
     //==== Audio thread
@@ -54,15 +55,25 @@ public:
     void blockIsOver() noexcept
     {
         // Once a value has come back, the older ones do not come any more: hosts may join several moves of a parameter, or keep to their
-        // own automation. But if most of those before it are missing, it was the first point of a curve, and they are still to come
-        Count between;
-        for (auto i = juce::jmax (start, oldest (end.load())); i < heard; ++i)
-            if (count (i, between) && between.areMostBack())
+        // own automation. But if most of those before it are missing, or most of those that the host has heard in the same block, it was
+        // the first point of a curve, and they are still to come
+        Count between, together;
+        const auto last = end.load(), first = juce::jmax (start, oldest (last));
+        for (auto i = first; i < heard; ++i)
+        {
+            if (const int told = get (i).block.load(); i == first || told != get (i - 1).block.load())
+            {
+                together = {};
+                for (auto k = i; k < last && get (k).block.load() == told; ++k) count (k, together);
+            }
+            if (count (i, between) && between.areMostBack() && together.areMostBack())
             {
                 start = i + 1;
                 between = {};
             }
+        }
         heard = start;
+        ++block;
 
         // Nor does one come after a long time. And if most of them have not, this host keeps them to itself, and all points are its own. But
         // one alone may belong to a curve that stands still
@@ -93,9 +104,11 @@ private:
     {
         std::atomic<int> param { 0 };
         std::atomic<float> position { 0.0f };
+        std::atomic<int> block { 0 };
     };
     std::array<Value, 2048> values; // several programs fit in
     std::atomic<std::uint64_t> end { 0 };
+    std::atomic<int> block { 0 }; // the number of the one that an export plays
     Value& get (std::uint64_t i) noexcept                        { return values[(size_t) (i % values.size())]; }
     std::uint64_t oldest (std::uint64_t last) const noexcept     { return last - juce::jmin (last, (std::uint64_t) values.size()); }
 
