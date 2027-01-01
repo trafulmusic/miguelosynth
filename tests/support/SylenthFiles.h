@@ -31,6 +31,7 @@ inline sy::Patch blank (const std::string& name)
     return p;
 }
 
+/** Values beyond those that we know are 0.7, which no switch and no list can be. */
 inline Bytes chunkOf (const std::vector<sy::Patch>& patches, uint32_t version = 3031, size_t numValues = sy::kNumValues, size_t nameLength = 36)
 {
     Bytes b;
@@ -43,8 +44,9 @@ inline Bytes chunkOf (const std::vector<sy::Patch>& patches, uint32_t version = 
     {
         for (size_t i = 0; i < numValues; ++i)
         {
+            const float value = i < p.raw.size() ? p.raw[i] : 0.7f;
             uint32_t bits;
-            std::memcpy (&bits, &p.raw[i], 4);
+            std::memcpy (&bits, &value, 4);
             little (b, bits);
         }
         text (b, p.name, nameLength);

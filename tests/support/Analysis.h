@@ -96,6 +96,47 @@ inline double toneAmplitude (const std::vector<float>& x, size_t start, size_t n
     return 2.0 * std::abs (acc) / sum;
 }
 
+/** The loudest line beside a tone, from this distance up to 900 Hz, relative to it: what moves in steps leaves some there. */
+inline double besideTone (const std::vector<float>& x, size_t start, double rate, double hz, double distance)
+{
+    constexpr size_t size = 16384;
+    const auto db = spectrumDb (x, start, size);
+    double tone = -300.0, beside = -300.0;
+    for (size_t k = 0; k < db.size(); ++k)
+    {
+        const double away = std::abs ((double) k * rate / (double) size - hz);
+        if (away < 20.0) tone = std::max (tone, db[k]);
+        else if (away > distance && away < 900.0) beside = std::max (beside, db[k]);
+    }
+    return beside - tone;
+}
+
+/** The first sample at which two sounds differ, counted from this one on. */
+inline int firstDifference (const std::vector<float>& a, const std::vector<float>& b, int start = 0)
+{
+    return (int) (std::mismatch (a.begin(), a.end(), b.begin(), b.end()).first - a.begin()) - start;
+}
+/** Between two sounds, within this part. */
+inline double largestDifference (const std::vector<float>& a, const std::vector<float>& b, size_t start = 0, size_t n = (size_t) -1)
+{
+    n = std::min (n, a.size() - std::min (start, a.size()));
+    double worst = 0.0;
+    for (size_t i = 0; i < n; ++i) worst = std::max (worst, std::fabs ((double) a[start + i] - b[start + i]));
+    return worst;
+}
+
+/** What a sound has kept of its full level around this sample, when nothing else is different: the position of its volume control. */
+inline double gainAt (const std::vector<float>& x, const std::vector<float>& full, size_t at)
+{
+    double both = 0.0, power = 0.0;
+    for (size_t i = at - 32; i < at + 32; ++i)
+    {
+        both += (double) x[i] * full[i];
+        power += (double) full[i] * full[i];
+    }
+    return both / power;
+}
+
 /** The path is UTF-8; Windows' own fopen would read it as text in the system's old code page. */
 inline FILE* openForWriting (const std::string& path)
 {

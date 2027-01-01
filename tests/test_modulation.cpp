@@ -79,7 +79,8 @@ TEST_CASE ("modulation: how far an amount reaches")
     struct Depth { ModDest dest; double half, full; };
     const Depth depths[] { { ModDest::VolumeA, 0.5, 1.0 }, { ModDest::PanB, 1.0, 2.0 }, { ModDest::PitchA, 30.0, 120.0 }, { ModDest::PhaseB, 0.5, 1.0 },
                            { ModDest::DetuneA, 0.5, 1.0 }, { ModDest::CutoffB, 60.0, 120.0 }, { ModDest::ResoA, 0.4, 0.8 }, { ModDest::MixB, 0.35, 0.7 },
-                           { ModDest::Lfo1Rate, 0.5, 1.0 }, { ModDest::Lfo2Gain, 0.5, 1.0 }, { ModDest::DistAmount, 0.5, 1.0 }, { ModDest::PhaserFreq, 0.5, 1.0 } };
+                           { ModDest::Lfo1Rate, 0.5, 1.0 }, { ModDest::Lfo2Rate, 0.5, 1.0 }, { ModDest::Lfo2Gain, 0.5, 1.0 }, { ModDest::DistAmount, 0.5, 1.0 }, { ModDest::PhaserFreq, 0.5, 1.0 },
+                           { ModDest::WidthB, 1.0, 2.0 } };
     for (const auto& d : depths)
         for (const float sign : { 1.0f, -1.0f })
         {
@@ -90,9 +91,12 @@ TEST_CASE ("modulation: how far an amount reaches")
             CHECK_NEAR (s.routes[1].amount, sign * d.full, 1.0e-5);
         }
 
-    const auto both = Patch().connect (0, ModSource::ModEnv1, ModDest::CutoffAB, 10.0f).decoded();
-    CHECK (both.numRoutes == 2 && both.routes[0].dest == ModDest::CutoffA && both.routes[1].dest == ModDest::CutoffB);
-    CHECK (both.routes[0].amount == both.routes[1].amount);
+    for (const auto& [dest, a, b] : { std::tuple (ModDest::CutoffAB, ModDest::CutoffA, ModDest::CutoffB), std::tuple (ModDest::WidthAB, ModDest::WidthA, ModDest::WidthB) })
+    {
+        const auto both = Patch().connect (0, ModSource::ModEnv1, dest, 10.0f).decoded();
+        CHECK (both.numRoutes == 2 && both.routes[0].dest == a && both.routes[1].dest == b);
+        CHECK (both.routes[0].amount == both.routes[1].amount);
+    }
 }
 
 TEST_CASE ("modulation: gain, offset and rate of the LFOs")
@@ -165,6 +169,42 @@ TEST_CASE ("modulation: levels follow beyond the knobs, and end at silence")
         CHECK_LT (level (Patch (p).connect (0, ModSource::Velocity, dest, -100.0f, dest, -100.0f)), -150.0);
 }
 
+TEST_CASE ("modulation: the width of a pulse, by hand and by a source")
+{
+    // A pulse with half of its width is the half pulse, whoever turns it
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        auto patch = [o] (Wave wave)
+        {
+            Patch p;
+            p[oscParam (0, OscVoices)] = 0.0f;
+            p[oscParam (o, OscVoices)] = 3.0f;
+            p[oscParam (o, OscDetune)] = 40.0f;
+            p[oscParam (o, OscRetrig)] = 1.0f;
+            p[oscParam (o, OscWave)] = (float) wave;
+            p[filterParam (o / 2, FltType)] = (float) FilterType::Bypass;
+            return p;
+        };
+        auto isHalfPulse = [reference = play (patch (Wave::HalfPulse), 57, 0.5f, 0.2).l] (const Patch& p)
+        {
+            const auto x = play (p, 57, 0.5f, 0.2).l;
+            double difference = 0.0;
+            for (size_t i = 0; i < x.size(); ++i) difference = std::max (difference, (double) std::fabs (x[i] - reference[i]));
+            return rms (reference) > 0.01 && difference < 1.0e-5;
+        };
+        const Patch square = patch (Wave::Pulse);
+        CHECK (! isHalfPulse (square));
+        const ModDest own = o < 2 ? ModDest::WidthA : ModDest::WidthB, other = o < 2 ? ModDest::WidthB : ModDest::WidthA;
+        for (const ModDest dest : { own, ModDest::WidthAB })
+            CHECK (isHalfPulse (Patch (square).connect (0, ModSource::Velocity, dest, -50.0f)));
+        CHECK (! isHalfPulse (Patch (square).connect (0, ModSource::Velocity, other, -50.0f)));
+        Patch turned = square;
+        turned[oscWidthParam (o)] = -50.0f;
+        CHECK (isHalfPulse (turned));
+        CHECK (isHalfPulse (turned.connect (0, ModSource::Velocity, other, -50.0f)));
+    }
+}
+
 TEST_CASE ("modulation: with Key Track at 100 % the cutoff keeps its distance to the note")
 {
     Patch p;
@@ -205,11 +245,11 @@ TEST_CASE ("modulation: no zipper noise")
 {
     // A sine, with a slow LFO on everything that changes its level, its place, its pitch or its colour
     INFO ("above 300 Hz beside the tone and its harmonics");
-    for (const auto dest : { ModDest::VolumeA, ModDest::PanA, ModDest::PitchA, ModDest::PhaseA, ModDest::DetuneA, ModDest::CutoffA, ModDest::ResoA, ModDest::MixA })
+    for (const auto dest : { ModDest::VolumeA, ModDest::PanA, ModDest::PitchA, ModDest::PhaseA, ModDest::DetuneA, ModDest::CutoffA, ModDest::ResoA, ModDest::MixA, ModDest::WidthA })
         for (const auto rate : { 0.7f, 6.0f })
         {
             Patch p;
-            p[oscParam (0, OscWave)] = (float) Wave::Sine;
+            p[oscParam (0, OscWave)] = (float) (dest == ModDest::WidthA ? Wave::Pulse : Wave::Sine);
             p[oscParam (0, OscVoices)] = dest == ModDest::DetuneA ? 2.0f : 1.0f;
             p[filterParam (0, FltType)] = (float) (dest == ModDest::CutoffA || dest == ModDest::ResoA ? FilterType::LowPass : FilterType::Bypass);
             p[filterParam (0, FltCutoff)] = 1500.0f;
@@ -220,13 +260,14 @@ TEST_CASE ("modulation: no zipper noise")
             p[lfoParam (0, LfoRate)] = rate;
             p[lfoParam (0, LfoGain)] = 100.0f;
             p[lfoParam (0, LfoDest1)] = (float) dest;
-            p[lfoParam (0, LfoAmount1)] = dest == ModDest::PitchA ? 10.0f : dest == ModDest::CutoffA ? 30.0f : 60.0f;
+            p[lfoParam (0, LfoAmount1)] = dest == ModDest::PitchA || dest == ModDest::WidthA ? 10.0f : dest == ModDest::CutoffA ? 30.0f : 60.0f;
             const auto x = play (p, 84, 1.0f, 3.0).l;
             const double tone = 440.0 * std::exp2 (15.0 / 12.0), bin = kRate / (1 << 17);
             const auto db = spectrumDb (x, 6000, 1 << 17);
             const double loudest = *std::max_element (db.begin(), db.end());
+            const size_t end = dest == ModDest::WidthA ? (size_t) (20000.0 / bin) : db.size(); // the highest harmonics of a pulse come and go
             double worst = -300.0;
-            for (size_t i = 0; i < db.size(); ++i)
+            for (size_t i = 0; i < end; ++i)
             {
                 const double f = (double) i * bin;
                 if (f > 300.0 && std::fabs (f - tone * std::round (f / tone)) > 300.0) worst = std::max (worst, db[i] - loudest);

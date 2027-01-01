@@ -27,7 +27,7 @@ struct PatchSettings
         Wave  wave = Wave::Saw;
         int   voices = 0;
         float semitones = 0.0f;    // octave + note + fine
-        float volume = 0.0f, startPhase = 0.0f, detune = 0.0f, stereo = 0.0f, pan = 0.0f; // knob positions
+        float volume = 0.0f, startPhase = 0.0f, detune = 0.0f, stereo = 0.0f, pan = 0.0f, width = 0.0f; // knob positions
         float polarity = 1.0f;
         bool  retrig = true;
     };

@@ -17,6 +17,24 @@ bool isNote (int note) { return note >= 0 && note < kNumNotes; }
     is cut into calls. */
 int wholeSamples (double t) { return (int) std::clamp (std::ceil (t - 1.0e-4), 0.0, 1.0e9); }
 
+// A song position counted in steps. All decisions are made in straight time, where every step is equally long. Swing only says when that
+// is: so nothing is left out or played twice when it is turned.
+double toSwung (double straight, double swing)
+{
+    if (swing <= 0.0) return straight;
+    const double pair = 2.0 * std::floor (0.5 * straight), x = straight - pair;
+    return pair + (x < 1.0 ? x * (1.0 + swing) : 2.0 - (2.0 - x) * (1.0 - swing));
+}
+
+double toStraight (double swung, double swing)
+{
+    if (swing <= 0.0) return swung;
+    const double pair = 2.0 * std::floor (0.5 * swung), x = swung - pair;
+    return pair + (x < 1.0 + swing ? x / (1.0 + swing) : 2.0 - (2.0 - x) / (1.0 - swing));
+}
+
+bool isOdd (double line) { return line - 2.0 * std::floor (0.5 * line) > 0.5; }
+
 /** Which of the ascending notes a melodic mode plays at the given step. */
 int patternIndex (ArpMode mode, int position, int count)
 {
@@ -109,15 +127,23 @@ int Arpeggiator::process (const ArpSettings& settings, const Transport& transpor
 
     for (int pos = 0;;)
     {
+        // The song decides whether this is a first or a second step, also after it has jumped. A step that is not on its line
+        // goes on at the pace of the next one beyond it
+        const bool inSong = clock.onGrid && length.synced, changesPace = inSong && length.swing > 0.0;
+        const double steps = inSong ? clock.straightSteps (length, pos) : 0.0;
+        if (inSong) length.isSecond = isOdd (std::floor (steps + 1.0e-5));
+
         const double perSample = 1.0 / clock.samples (length);
-        const double toStep = samplesToNextStep (clock, pos);
-        const double toGateEnd = (std::max ((double) settings.gate, perSample) - progress) / perSample;
+        const auto [toStep, isSecond] = findNextStep (clock, pos);
+        const double untilGateEnd = std::max ((double) settings.gate, perSample) - progress;
+        const double toGateEnd = changesPace ? (toSwung (steps + untilGateEnd, length.swing) * length.straight - clock.position (pos)) / clock.quartersPerSample
+                                             : untilGateEnd / perSample;
         const int stepAt = pos + wholeSamples (toStep);
         const int offAt = gateOpen && settings.gate < 1.0f ? pos + wholeSamples (toGateEnd) : stepAt;
 
         const int next = std::min ({ stepAt, offAt, n });
         const int skipped = next - pos;
-        progress += skipped * perSample;
+        progress += changesPace ? clock.straightSteps (length, next) - steps : skipped * perSample;
         pos = next;
         if (pos >= n) return out.count;
 
@@ -125,6 +151,7 @@ int Arpeggiator::process (const ArpSettings& settings, const Transport& transpor
         {
             startStep (settings, out, pos);
             length = clock.nextStep;
+            length.isSecond = isSecond;
             const double late = skipped - toStep; // less than one sample, except after a jump or a late key
             progress = late < 1.0 ? std::max (late, 0.0) / clock.samples (length) : 0.0;
         }
@@ -137,6 +164,11 @@ int Arpeggiator::process (const ArpSettings& settings, const Transport& transpor
     }
 }
 
+double Arpeggiator::Clock::straightSteps (const StepLength& l, int pos) const
+{
+    return toStraight (position (pos) / l.straight, l.swing);
+}
+
 Arpeggiator::Clock Arpeggiator::makeClock (const ArpSettings& settings, const Transport& transport) const
 {
     Clock c;
@@ -146,21 +178,23 @@ Arpeggiator::Clock Arpeggiator::makeClock (const ArpSettings& settings, const Tr
     c.ppq = transport.ppq;
     c.onGrid = settings.sync && transport.playing && std::fabs (transport.ppq) < 1.0e9; // false for NaN as well
     c.nextStep.synced = settings.sync;
-    c.nextStep.length = settings.sync ? kTempoDivisions[std::clamp (settings.division, 0, kNumTempoDivisions - 1)].quarterNotes
-                                      : 0.001 * settings.timeMs;
-    c.nextStep.length = std::max (1.0e-4, c.nextStep.length);
-    while (c.samples (c.nextStep) < kMinStepSamples) c.nextStep.length *= 2.0;
+    c.nextStep.straight = settings.sync ? kTempoDivisions[std::clamp (settings.division, 0, kNumTempoDivisions - 1)].quarterNotes
+                                        : 0.001 * settings.timeMs;
+    c.nextStep.straight = std::max (1.0e-4, c.nextStep.straight);
+    c.nextStep.swing = 0.5 * (double) std::clamp (settings.swing, 0.0f, 1.0f);
+    c.nextStep.isSecond = true; // the shorter one of a pair
+    while (c.samples (c.nextStep) < kMinStepSamples) c.nextStep.straight *= 2.0;
     return c;
 }
 
 /** A pattern starts with an imaginary step that is over by now, or by the next grid line if that is closer
-    than the one before. */
+    than the one before. It is the second of a pair, so that the first real one is long. */
 void Arpeggiator::begin (const Clock& c)
 {
     running = true;
     length = c.nextStep;
-    const double lines = c.ppq / length.length, late = lines - std::floor (lines);
-    progress = c.onGrid && late >= 0.5 ? late : 1.0;
+    const double lines = c.straightSteps (length, 0), late = lines - std::floor (lines);
+    progress = wasOn && c.onGrid && late >= 0.5 ? late : 1.0;
 }
 
 /** Back to idle. The notes that are still on get their note-off with the next sendNoteOffs(). */
@@ -173,19 +207,19 @@ void Arpeggiator::stop()
     ending = sounding;
 }
 
-/** Zero or less means now. */
-double Arpeggiator::samplesToNextStep (const Clock& c, int pos) const
+Arpeggiator::NextStep Arpeggiator::findNextStep (const Clock& c, int pos) const
 {
-    if (step < 0 && ! wasOn) return 0.0; // the note that goes with it has started already
+    const bool isDue = step < 0 && ! wasOn; // the note that goes with it has started already
     const double toEnd = (1.0 - progress) * c.samples (length);
-    if (! c.onGrid) return toEnd;
+    if (! c.onGrid) return { isDue ? 0.0 : toEnd, ! length.isSecond };
 
-    const double now = c.ppq + pos * c.quartersPerSample;
-    double end = now + toEnd * c.quartersPerSample;
-    if (length.synced) // back to its own grid after a late start or a jump
-        end = std::ceil (end / length.length - (1.0 - kMinStepProgress)) * length.length;
-    const double line = std::ceil (end / c.nextStep.length - 1.0e-6) * c.nextStep.length;
-    return (line - now) / c.quartersPerSample;
+    const double now = c.position (pos), end = now + toEnd * c.quartersPerSample, grid = c.nextStep.straight, swing = c.nextStep.swing;
+    double line = 0.0;
+    if (length.synced) // back to its own grid after a late start or a jump. A tie without swing goes as in version 1.0, to the last bit
+        line = std::ceil ((length.swing > 0.0 ? c.straightSteps (length, pos) + 1.0 - progress : end / length.straight) - (1.0 - kMinStepProgress));
+    if (! length.synced || length.straight != grid) // on to the first line of another one
+        line = std::ceil (toStraight ((length.synced ? toSwung (line, length.swing) * length.straight : end) / grid, swing) - 1.0e-6);
+    return { isDue ? 0.0 : (toSwung (line, swing) * grid - now) / c.quartersPerSample, isOdd (line) };
 }
 
 //==============================================================================

@@ -67,7 +67,7 @@ void ReadOut::show (const juce::String& n, const juce::String& v, juce::Colour c
 
 void ReadOut::advance (float dt)
 {
-    if (remaining <= 0.0f) return;
+    if (remaining <= 0.0f && getAlpha() <= 0.0f) return;
     remaining -= dt;
     setAlpha (juce::jlimit (0.0f, 1.0f, remaining * 5.0f));
 }
@@ -121,14 +121,17 @@ MigueloEditor::MigueloEditor (MigueloProcessor& p)
                          [this] { setBrowserOpen (! browser.isVisible()); },
                          [this] { setBrowserOpen (true); browser.askToSave(); },
                          [this] { showMenu(); },
-                         [safe = juce::Component::SafePointer<MigueloEditor> (this)] { if (safe) safe->restoreMidiMap(); } }), // from a menu, so perhaps after the window
+                         [safe = juce::Component::SafePointer<MigueloEditor> (this)] { if (safe) safe->restoreMidiMap(); }, // from a menu, so perhaps after the window
+                         [this] (int direction) { stepPreset (direction); } }),
       oscillators { OscPanel { context, 0 }, OscPanel { context, 1 }, OscPanel { context, 2 }, OscPanel { context, 3 } },
       filters { FilterPanel { context, 0 }, FilterPanel { context, 1 } },
       ampEnvs { AmpEnvPanel { context, 0 }, AmpEnvPanel { context, 1 } },
       modEnvs { ModEnvPanel { context, 0 }, ModEnvPanel { context, 1 } },
       lfos { LfoPanel { context, 0 }, LfoPanel { context, 1 } },
       misc (context), fx (context), filterCtrl (context), mixer (context), performance (context),
-      browser (context, [this] { setBrowserOpen (false); })
+      browser (context, [this] { setBrowserOpen (false); }),
+      modulation (context, fx, [this] (const juce::String& text, float seconds) { readOut.show (text, {}, colours::mod, seconds); }),
+      linkWatcher (p, { kAmpLinkParam }, [this] { showPanels(); })
 {
     const float saved = synth.editorScale.load(); // read these before anything here changes the size
     const bool wasRefused = synth.editorScaleRefused.load();
@@ -171,6 +174,7 @@ MigueloEditor::MigueloEditor (MigueloProcessor& p)
     browser.setBounds (kBrowser);
     place (stage, kStage);
     place (readOut, {});
+    place (modulation, { 0, 0, kBaseWidth, kBaseHeight });
     content.addChildComponent (about);
     about.setBounds (0, 0, kBaseWidth, kBaseHeight);
 
@@ -235,11 +239,15 @@ void MigueloEditor::advance (float dt)
     wish.wait = juce::jmax (0.0f, wish.wait - dt);
     if (wish.tellAfter > 0.0f && (wish.tellAfter -= dt) <= 0.0f) context.onMessage ("That size is not possible right now");
 
+    const auto& locks = synth.getPresets().getLocks();
+    for (auto* c : context.controls) c->showLock (locks.isLocked (c->getParamIndex()));
+
     auto& telemetry = synth.getTelemetry();
     for (int i = 0; i < kNumParams; ++i) values[(size_t) i] = synth.getValue (i);
     stage.advance (analyser.analyse (telemetry, values.data(), synth.getSampleRate(), dt), dt);
     readOut.advance (dt);
     header.advance (telemetry);
+    modulation.advance (values, telemetry, dt);
     fx.advance (telemetry);
     performance.advance (telemetry);
     mixer.meter.advance (telemetry.takePeakL(), telemetry.takePeakR(), dt);
@@ -269,15 +277,24 @@ void MigueloEditor::setBrowserOpen (bool open)
     readOut.setBounds (area.reduced (10, 9).removeFromBottom (32));
 }
 
+/** The browser goes through what its list shows, as with the arrow keys. */
+void MigueloEditor::stepPreset (int direction)
+{
+    if (browser.isVisible()) browser.step (direction);
+    else if (direction > 0)  synth.getPresets().loadNext();
+    else                     synth.getPresets().loadPrevious();
+}
+
 /** The panels of the selected part, or the browser in place of all the sound sources. */
 void MigueloEditor::showPanels()
 {
-    const bool open = browser.isVisible();
+    const bool open = browser.isVisible(), linked = synth.getValue (kAmpLinkParam) >= 0.5f;
+    ampEnvs[0].showAsLinked (linked);
     for (int o = 0; o < kNumOscillators; ++o) oscillators[(size_t) o].setVisible (! open && o / 2 == selectedPart);
     for (int p = 0; p < kNumParts; ++p)
     {
         filters[(size_t) p].setVisible (! open && p == selectedPart);
-        ampEnvs[(size_t) p].setVisible (! open && p == selectedPart);
+        ampEnvs[(size_t) p].setVisible (! open && p == (linked ? 0 : selectedPart));
         modEnvs[(size_t) p].setVisible (! open);
         lfos[(size_t) p].setVisible (! open);
     }
@@ -302,6 +319,7 @@ void MigueloEditor::showMenu()
     menu.addItem ("Randomise absolutely everything", [safe] { if (safe) safe->synth.getPresets().randomise (true); });
     menu.addItem ("Revert to saved", synth.getPresets().isModified(), false, [safe] { if (safe) safe->synth.getPresets().revert(); });
     menu.addItem ("Copy current version to the other of A/B", [safe] { if (safe) safe->synth.getPresets().copyActiveToOther(); });
+    menu.addSubMenu ("Locked controls", header.makeLocksMenu(), synth.getPresets().getLocks().count() > 0);
     menu.addSeparator();
     menu.addItem ("Open my presets folder", []
     {
@@ -323,6 +341,11 @@ void MigueloEditor::showMenu()
                              safe->synth.getUndoManager().beginNewTransaction();
                              safe->synth.setValue (qualityParam, (float) i);
                          });
+    if (! juce::JUCEApplicationBase::isStandaloneApp()) // the app does not export
+    {
+        quality.addSeparator();
+        quality.addItem ("Ultra when exporting", true, synth.isExportUltra(), [safe] { if (safe) safe->synth.setExportUltra (! safe->synth.isExportUltra()); });
+    }
     menu.addSubMenu ("Quality (oversampling)", quality);
 
     for (int percent : { 50, 75, 100, 125, 150, 200, 250 })

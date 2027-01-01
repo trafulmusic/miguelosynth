@@ -44,6 +44,11 @@ void HeaderBar::PresetDisplay::set (int i, const juce::String& n, const juce::St
     repaint();
 }
 
+void HeaderBar::PresetDisplay::makeRoomForPadlock (bool isThere)
+{
+    if (std::exchange (hasPadlock, isThere) != isThere) repaint();
+}
+
 void HeaderBar::PresetDisplay::paintButton (juce::Graphics& g, bool isOver, bool)
 {
     auto r = getLocalBounds().toFloat();
@@ -58,14 +63,24 @@ void HeaderBar::PresetDisplay::paintButton (juce::Graphics& g, bool isOver, bool
     arrow.addTriangle (-4.5f, -2.5f, 4.5f, -2.5f, 0.0f, 3.5f);
     g.setColour (colours::banana);
     g.fillPath (arrow, juce::AffineTransform::translation (r.removeFromRight (12.0f).getCentreX(), r.getCentreY()));
-    if (category.isNotEmpty())
-        drawLabel (g, category, r.removeFromRight (62.0f), FontWeight::Medium, 12.5f, colours::creamDim, juce::Justification::centredRight);
+    if (category.isNotEmpty() || hasPadlock)
+        drawLabel (g, category, r.removeFromRight (62.0f).withTrimmedLeft (hasPadlock ? 28.0f : 0.0f), FontWeight::Medium, 12.5f, colours::creamDim, juce::Justification::centredRight);
     if (number > 0)
     {
         const float width = juce::GlyphArrangement::getStringWidth (getFont (FontWeight::Medium, 12.5f), juce::String (number));
         drawLabel (g, juce::String (number), r.removeFromLeft (width + 7.0f).withTrimmedRight (7.0f), FontWeight::Medium, 12.5f, colours::creamDim, juce::Justification::centredLeft);
     }
     drawLabel (g, modified ? name + " *" : name, r, FontWeight::Bold, 18.0f, colours::cream, juce::Justification::centredLeft);
+}
+
+void HeaderBar::PadlockButton::paintButton (juce::Graphics& g, bool isOver, bool isDown)
+{
+    if (isOver || isDown)
+    {
+        g.setColour (colours::inkLight);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    }
+    drawPadlock (g, getLocalBounds().toFloat().withSizeKeepingCentre (11.0f, 13.5f), colours::banana);
 }
 
 //==============================================================================
@@ -80,6 +95,7 @@ HeaderBar::HeaderBar (GuiContext& c, HeaderActions a)
     place (solo, 295, 13, 42, 22);
     place (previous, 352, 11, 24, 26);
     place (display, 380, 8, 300, 32);
+    place (padlock, 594, 11, 26, 26);
     place (next, 684, 11, 24, 26);
     place (save, 713, 11, 44, 26);
     place (compare, 772, 13, 38, 22);
@@ -97,9 +113,10 @@ HeaderBar::HeaderBar (GuiContext& c, HeaderActions a)
         context.processor.getUndoManager().beginNewTransaction();
         context.processor.setValue (globalParam (GloSolo), isSoloed ? 0.0f : (float) (selectedPart + 1));
     };
-    previous.onClick = [&presets] { presets.loadPrevious(); };
-    next.onClick = [&presets] { presets.loadNext(); };
+    previous.onClick = [this] { actions.stepPreset (-1); };
+    next.onClick = [this] { actions.stepPreset (1); };
     display.onClick = [this] { actions.toggleBrowser(); };
+    padlock.onClick = [this] { makeLocksMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (padlock).withParentComponent (context.menuParent)); };
     save.onClick = [this] { actions.savePreset(); };
     compare.onClick = [&presets] { presets.toggleAB(); };
     undo.onClick = [&c] { c.processor.getUndoManager().undo(); };
@@ -152,6 +169,43 @@ void HeaderBar::setSelectedPart (int part)
     context.processor.setValue (globalParam (GloSolo), (float) (part + 1));
 }
 
+juce::PopupMenu HeaderBar::makeLocksMenu()
+{
+    auto& processor = context.processor;
+    const auto& locks = processor.getPresets().getLocks();
+    const auto isLocked = [&locks] (int i) { return locks.isLocked (i); };
+    // A time that follows the tempo has three of them, but shows only one. The amp envelopes stand for their Link as well
+    const auto isShown = [&] (int i)
+    {
+        if (i == kAmpLinkParam)
+            for (int amp = ampEnvParam (0, 0); amp < ampEnvParam (kNumParts, 0); ++amp)
+                if (isLocked (amp)) return false;
+        return std::none_of (std::begin (kSyncedTimes), std::end (kSyncedTimes), [&] (const SyncedTime& t)
+        {
+            return i == (processor.getValue (t.sync) >= 0.5f ? t.free : t.synced) || (i == t.sync && isLocked (t.free));
+        });
+    };
+
+    juce::PopupMenu list;
+    list.addSectionHeader ("Locked. Choose one to unlock it");
+    auto add = [&list, safe = juce::Component::SafePointer<HeaderBar> (this)] (const std::string& name, const std::vector<int>& params)
+    {
+        list.addItem (juce::String (name), true, true, [safe, params] { if (safe) safe->context.processor.getPresets().setLocked (params, false); });
+    };
+    std::vector<int> all;
+    for (const auto& section : paramSections())
+    {
+        all.insert (all.end(), section.params.begin(), section.params.end());
+        if (section.params.size() > 1 && std::all_of (section.params.begin(), section.params.end(), isLocked)) { add (section.name, section.params); continue; }
+        for (const int i : section.params)
+            if (isLocked (i) && isShown (i)) add (paramInfo (i).name, { i });
+    }
+    list.addSeparator();
+    list.addItem ("Unlock everything", [safe = juce::Component::SafePointer<HeaderBar> (this), all] { if (safe) safe->context.processor.getPresets().setLocked (all, false); });
+    list.setLookAndFeel (&getLookAndFeel());
+    return list;
+}
+
 void HeaderBar::setBrowserOpen (bool open) { display.setToggleState (open, juce::dontSendNotification); }
 
 void HeaderBar::advance (const Telemetry& t)
@@ -159,6 +213,9 @@ void HeaderBar::advance (const Telemetry& t)
     constexpr auto relaxed = std::memory_order_relaxed;
     solo.setToggleState (context.processor.getValue (globalParam (GloSolo)) >= 0.5f, juce::dontSendNotification);
     learn.setToggleState (context.processor.getMidiMap().isLearning(), juce::dontSendNotification);
+    const bool isAnyLocked = context.processor.getPresets().getLocks().count() > 0;
+    padlock.setVisible (isAnyLocked);
+    display.makeRoomForPadlock (isAnyLocked);
     undo.setEnabled (context.processor.getUndoManager().canUndo());
     redo.setEnabled (context.processor.getUndoManager().canRedo());
 

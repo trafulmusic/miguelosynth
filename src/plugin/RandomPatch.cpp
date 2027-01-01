@@ -32,28 +32,51 @@ float chordPeak (PatchValues values)
     return peak;
 }
 
-/** Chance makes some patches fifty times louder than others. */
-void setVolume (PatchValues& v)
+constexpr float kSilent = 1.0e-3f, kLoudest = 1.0f; // peaks of a chord
+constexpr float kLowestMain = 15.0f;
+constexpr int kTries = 12;
+
+/** Chance makes some patches fifty times louder than others. Returns the peak of a chord after that. */
+float setVolume (PatchValues& v, const FixedValues& fixed)
 {
     constexpr float wantedPeak = 0.35f; // leaves room for bigger chords
     const int volume = mixerParam (MixMain);
-    v[(size_t) volume] = 100.0f;
-    v[(size_t) volume] = sanitiseValue (paramInfo (volume), std::max (15.0f, mainPosition (wantedPeak / std::max (1.0e-3f, chordPeak (v)))));
-}
-} // namespace
+    for (const auto& [param, value] : fixed) v[(size_t) param] = value;
+    const auto isFree = [&fixed] (int param) { return std::none_of (fixed.begin(), fixed.end(), [param] (const auto& f) { return f.first == param; }); };
+    if (isFree (volume))
+    {
+        v[(size_t) volume] = 100.0f;
+        const float peak = chordPeak (v);
+        v[(size_t) volume] = sanitiseValue (paramInfo (volume), std::max (kLowestMain, mainPosition (wantedPeak / std::max (kSilent, peak))));
+        return peak * mainGain (v[(size_t) volume]);
+    }
 
-PatchValues wildPatch (Rng& r, const PatchValues& current)
-{
-    auto v = current;
-    for (int i = 0; i < kNumParams; ++i)
-        if (paramInfo (i).inPreset) v[(size_t) i] = normalisedToValue (paramInfo (i), r.next01());
-    for (const int i : { (int) GloPolyphony, (int) GloBendRange, (int) GloTune }) v[(size_t) globalParam (i)] = current[(size_t) globalParam (i)];
-    v[(size_t) globalParam (GloSolo)] = 0.0f;
-    setVolume (v);
-    return v;
+    // So close to zero, Main is not the level of a sound but waits to be faded in. Then the others are for where Init has it
+    const float fixedMain = v[(size_t) volume];
+    if (fixedMain < kLowestMain) v[(size_t) volume] = paramInfo (volume).def;
+
+    // The levels of the two parts do it as well or, where they are fixed too, those of their oscillators
+    std::vector<int> levels;
+    for (int o = 0; o < kNumOscillators; ++o)
+    {
+        const int mix = mixerParam (o < 2 ? MixPartA : MixPartB), level = isFree (mix) ? mix : oscParam (o, OscVolume);
+        if (isFree (level) && (levels.empty() || levels.back() != level)) levels.push_back (level);
+    }
+    float peak = chordPeak (v);
+    for (int i = 0; i < 3; ++i) // the effects are not linear
+    {
+        float change = wantedPeak / std::max (kSilent, peak);
+        for (const int level : levels) change = std::min (change, paramInfo (level).max / std::max (1.0f, v[(size_t) level]));
+        if (levels.empty() || std::abs (change - 1.0f) < 0.1f) break;
+        for (const int level : levels) v[(size_t) level] *= change;
+        peak = chordPeak (v);
+    }
+    v[(size_t) volume] = fixedMain;
+    return peak;
 }
 
-PatchValues randomPatch (Rng& r)
+/** A sound with taste, without its level. */
+PatchValues patchThatMakesSense (Rng& r)
 {
     PatchValues v {};
     getDefaultValues (v.data());
@@ -161,9 +184,32 @@ PatchValues randomPatch (Rng& r)
         set (reverbParam (RevSize), character == Pad ? range (45.0f, 85.0f) : range (20.0f, 60.0f));
         set (reverbParam (RevMix), character == Pad ? range (60.0f, 80.0f) : range (40.0f, 65.0f));
     }
-
-    setVolume (v);
     return v;
+}
+} // namespace
+
+// What is fixed may leave nothing to hear, or be too loud whatever else there is. Then chance has another go
+PatchValues randomPatch (Rng& r, const FixedValues& fixed)
+{
+    for (int i = 1;; ++i)
+    {
+        auto v = patchThatMakesSense (r);
+        const float peak = setVolume (v, fixed);
+        if ((peak > kSilent && peak < kLoudest) || fixed.empty() || i == kTries) return v;
+    }
+}
+
+PatchValues wildPatch (Rng& r, const PatchValues& current, const FixedValues& fixed)
+{
+    for (int i = 1;; ++i)
+    {
+        auto v = current;
+        for (int p = 0; p < kNumParams; ++p)
+            if (paramInfo (p).inPreset) v[(size_t) p] = normalisedToValue (paramInfo (p), r.next01());
+        for (const int p : { (int) GloPolyphony, (int) GloBendRange, (int) GloTune }) v[(size_t) globalParam (p)] = current[(size_t) globalParam (p)];
+        v[(size_t) globalParam (GloSolo)] = 0.0f;
+        if (setVolume (v, fixed) < kLoudest || fixed.empty() || i == kTries) return v;
+    }
 }
 
 } // namespace miguelo

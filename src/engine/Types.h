@@ -65,6 +65,7 @@ enum class ModDest : int
     MixA, MixB, MixAB,
     Lfo1Rate, Lfo1Gain, Lfo2Rate, Lfo2Gain,
     DistAmount, PhaserFreq, DelayMix, ReverbMix,
+    WidthA, WidthB, WidthAB,
     Count
 };
 

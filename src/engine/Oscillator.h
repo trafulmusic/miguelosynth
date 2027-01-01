@@ -16,6 +16,8 @@
 //
 //   Level    Each of n voices is 0.2 + 0.8 / n as loud as a single one: together 1 + 0.2 (n - 1) when they
 //            start in phase, and about 1.5 dB below a single voice when their phases are free.
+//   Width    makes the time that a pulse is low (1/2, 1/4 or 1/8 of the period) up to twice as long, or as short
+//            as 1 % of the period. The edge at phase 0 stays where it is.
 //   Noise    is flat and 10 dB louder than a saw. One voice sounds the same on both sides; with more, every
 //            side has its own noise at the same level (at full Stereo), however many voices there are.
 #pragma once
@@ -44,6 +46,7 @@ struct OscBlock
     float pan      = 0.0f;    // -1 left .. +1 right
     float gain     = 1.0f;    // linear; negative = inverted output
     float phaseMod = 0.0f;    // phase offset in cycles added to every voice (unbounded)
+    float width    = 0.0f;    // -1..1, pulses only: they are low for 1 + width times as long
 };
 
 class UnisonOscillator
@@ -52,6 +55,9 @@ public:
     /** Builds the shared wavetables (16 MB). Call once off the audio thread before processing. Further
         calls return at once; several threads may call it at the same time. */
     static void initialiseTables();
+
+    /** The part of its period that a pulse is low, 0..1, with a width of -1..1. 0 for all other waves: they have no width. */
+    static float lowPart (Wave, float width);
 
     /** Note on. retrigger: every voice starts at startPhase (cycles, 0..1). Otherwise each voice
         starts at its own random phase drawn from rng. The next process() snaps to its values. */
@@ -77,7 +83,9 @@ private:
     {
         Wave wave = Wave::Saw;
         int voices = 0;
-        GroupGains gains {}; // at the end of the last block
+        GroupGains gains {}; // at the end of the last block, like the rest
+        float low = 0.0f;    // the part of its period that a pulse is low
+        int edgeLevel = -1;  // of the table for its rising edges; -1 while a table holds the whole pulse
     };
 
     /** Two independent streams of white noise, limited to the audible band. */
@@ -97,12 +105,14 @@ private:
         double rate = 0.0, limit = 0.0;               // of the current design
     };
 
+    struct Path;
     struct Motion;
     Motion moveVoices (const OscBlock&, int n, double internalRate, double maxPartialHz);
     static GroupGains gainsFor (Wave, int voices, const OscBlock&);
     void renderFade (const OscBlock&, const Motion&, float* outL, float* outR);
     void renderLayer (Layer&, const OscBlock&, const Motion&, float* outL, float* outR);
-    void renderVoices (const Layer&, int level, const GroupGains& from, const GroupGains& to, const Motion&, float* outL, float* outR);
+    void renderPath (const Layer&, Wave, const Path&, const GroupGains& target, const Motion&, float* outL, float* outR);
+    void renderVoices (int voices, Wave, const Path&, int level, const GroupGains& from, const GroupGains& to, const Motion&, float* outL, float* outR);
 
     Layer layer, oldLayer;                     // the old one sounds while the new one fades in
     float fade = 1.0f;                         // 1 = only the current layer

@@ -55,8 +55,10 @@ int findIn (const PresetList& list, const PresetInfo& wanted)
 } // namespace
 
 //==============================================================================
-PresetManager::PresetManager (juce::AudioProcessorValueTreeState& state, juce::UndoManager& um, std::function<float()> readModWheel, std::function<void (float)> moveModWheel)
-    : apvts (state), undoManager (um), readWheel (std::move (readModWheel)), moveWheel (std::move (moveModWheel)), loaded (initPreset()), other { loaded, false, loaded.values }
+PresetManager::PresetManager (juce::AudioProcessorValueTreeState& state, juce::UndoManager& um, std::function<float()> readModWheel, std::function<void (float)> moveModWheel,
+                              std::function<bool (int)> hasMovedSince)
+    : apvts (state), undoManager (um), readWheel (std::move (readModWheel)), moveWheel (std::move (moveModWheel)), isNewer (std::move (hasMovedSince)),
+      loaded (initPreset()), other { loaded, false, loaded.values }
 {
     library->addChangeListener (this);
     for (const auto& info : paramTable())
@@ -107,6 +109,12 @@ void PresetManager::rescanUserFolder()
     refreshList();
 }
 
+void PresetManager::rescanFavourites()
+{
+    library->rescanFavourites();
+    refreshList();
+}
+
 int PresetManager::getCurrentIndex() const
 {
     const auto& presets = getList();
@@ -136,6 +144,7 @@ void PresetManager::setCurrent (PresetInfo p, bool isListed)
         indexIsStale = true;
         if (listed && loaded.number > 0) place = { loaded.isFactory, loaded.bank, loaded.number };
     }
+    parametersTouched.store (true); // undo, A/B and sessions bring values of their own: the next update() works out the modified flag
     ++loadCount;
     ++namesVersion;
     sendChangeMessage();
@@ -151,6 +160,31 @@ PresetManager::Values PresetManager::captureCurrent() const
         v[(size_t) i] = param.convertFrom0to1 (param.getValue());
     }
     return v;
+}
+
+std::vector<std::pair<int, float>> PresetManager::getLockedValues() const
+{
+    std::vector<std::pair<int, float>> kept;
+    if (locks.count() == 0) return kept;
+    const auto now = captureCurrent();
+    for (int i = 0; i < kNumParams; ++i)
+        if (locks.isLocked (i)) kept.emplace_back (i, now[(size_t) i]);
+    return kept;
+}
+
+void PresetManager::setLocked (const std::vector<int>& params, bool shouldBeLocked)
+{
+    for (const int i : params) locks.set (i, shouldBeLocked);
+    parametersTouched.store (true); // whether it is modified may look different now
+    sendChangeMessage();
+    if (onLocksChanged) onLocksChanged();
+}
+
+bool PresetManager::doLocksChangeSound() const
+{
+    const auto preset = getCurrent();
+    const auto kept = getLockedValues();
+    return std::any_of (kept.begin(), kept.end(), [&preset] (const auto& k) { return ! sameValue (paramInfo (k.first), k.second, preset.values[(size_t) k.first]); });
 }
 
 PresetInfo PresetManager::describeCurrent() const
@@ -182,12 +216,13 @@ void PresetManager::setParameters (const Values& values)
     for (int i = 0; i < kNumParams; ++i)
     {
         const auto& info = paramInfo (i);
-        if (! info.inPreset) continue;
+        if (! info.inPreset || isNewer (i) || (leavesLocked && locks.isLocked (i))) continue;
 
-        auto* param = apvts.getParameter (juce::String (info.id));
-        const float target = valueToNormalised (info, values[(size_t) i]);
-        if (std::fabs (param->getValue() - target) > 1.0e-7f)
-            param->setValueNotifyingHost (target);
+        // What stays as it is stays out of the automation that a host may be recording
+        auto& param = *apvts.getParameter (juce::String (info.id));
+        if (const float value = values[(size_t) i]; ! juce::exactlyEqual (param.convertFrom0to1 (param.getValue()), value))
+            if (const float position = param.convertTo0to1 (value); ! juce::exactlyEqual (param.getValue(), position))
+                param.setValueNotifyingHost (position);
     }
 
     applying.store (nullptr);
@@ -203,10 +238,15 @@ void PresetManager::use (PresetInfo p, bool isListed, const juce::String& undoNa
 
         Change (PresetManager& m, Side a, Side b) : manager (m), before (std::move (a)), after (std::move (b)) {}
         bool perform() override { manager.setCurrent (after.preset, after.isListed); manager.placeWheel (after.preset); return true; }
-        bool undo() override    { manager.setCurrent (before.preset, before.isListed); manager.placeWheel (before.preset); manager.parametersTouched.store (true); return true; }
+        bool undo() override    { manager.setCurrent (before.preset, before.isListed); manager.placeWheel (before.preset); return true; }
     };
 
-    apply (p.values, undoName);
+    auto values = p.values;
+    locks.keep (captureCurrent().data(), values.data());
+    {
+        const juce::ScopedValueSetter<bool> isNewSound (leavesLocked, true); // the host may be moving what is locked at this moment
+        apply (values, undoName);
+    }
     undoManager.perform (new Change (*this, { getCurrent(), listed }, { std::move (p), isListed }));
     undoManager.beginNewTransaction(); // what a switch or a controller changes from now on is another step
 }
@@ -287,7 +327,7 @@ juce::StringArray PresetManager::getProgramNames() const
     return names;
 }
 
-bool PresetManager::getProgramValues (int program, Values& values, std::optional<float>& modWheel) const
+std::optional<bool> PresetManager::getProgramValues (int program, Values& values, std::optional<float>& modWheel) const
 {
     std::shared_ptr<const PresetList> presets;
     bool isFactory = true;
@@ -296,7 +336,8 @@ bool PresetManager::getProgramValues (int program, Values& values, std::optional
         presets = list;
         isFactory = place.isFactory;
     }
-    if (! juce::isPositiveAndBelow (program, kNumPrograms) || (! isFactory && presets == nullptr)) return false;
+    if (! juce::isPositiveAndBelow (program, kNumPrograms)) return false;
+    if (! isFactory && presets == nullptr) return {};
     const auto& source = isFactory ? PresetLibrary::getFactoryPresets() : *presets;
     const int index = findProgram (source, program);
     if (index < 0) return false;
@@ -341,7 +382,7 @@ void PresetManager::randomise (bool everything)
     rng.seed ((uint32_t) juce::Random::getSystemRandom().nextInt());
     PresetInfo p;
     p.name = "Random Banana";
-    p.values = everything ? wildPatch (rng, captureCurrent()) : randomPatch (rng);
+    p.values = everything ? wildPatch (rng, captureCurrent(), getLockedValues()) : randomPatch (rng, getLockedValues());
     use (std::move (p), false, "Randomise");
 }
 
@@ -451,6 +492,14 @@ juce::Result PresetManager::deletePreset (int index)
     return result;
 }
 
+juce::Result PresetManager::setFavourite (int index, bool isFavourite)
+{
+    if (! juce::isPositiveAndBelow (index, getNumPresets())) return juce::Result::fail ("There is no such preset.");
+    const auto result = library->setFavourite (getPreset (index), isFavourite);
+    refreshList();
+    return result;
+}
+
 juce::Result PresetManager::deleteBank (const juce::String& name)
 {
     getList();
@@ -499,7 +548,6 @@ void PresetManager::showOther (const Side& shown, const Side& hidden)
     showingB = ! showingB;
     setCurrent (shown.preset, shown.isListed);
     placeWheel (shown.preset);
-    parametersTouched.store (true);
 }
 
 void PresetManager::copyActiveToOther()
@@ -523,6 +571,7 @@ juce::ValueTree PresetManager::toState() const
     t.setProperty ("slot", loaded.slot, nullptr);
     t.setProperty ("number", place.number, nullptr);
     if (loaded.modWheel.has_value()) t.setProperty ("wheel", *loaded.modWheel, nullptr);
+    if (locks.count() > 0) t.setProperty ("locks", locks.toText(), nullptr);
     if (! samePatch (captureCurrent(), loaded.values)) // for Revert, also where the preset is not installed
         t.setProperty ("original", PresetLibrary::toText (PresetLibrary::toJson (loaded), true), nullptr);
     return t;
@@ -541,6 +590,7 @@ void PresetManager::fromState (const juce::ValueTree& t)
     p.bank = t.getProperty ("bank", "").toString();
     p.slot = t.getProperty ("slot", 0);
     if (t.hasProperty ("wheel")) p.modWheel = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("wheel"));
+    locks.fromText (t.getProperty ("locks", "").toString());
     const bool isListed = t.getProperty ("listed", false);
     const int number = juce::jmax (1, (int) t.getProperty ("number", 1));
     p.number = isListed ? number : 0;
@@ -550,7 +600,6 @@ void PresetManager::fromState (const juce::ValueTree& t)
         wheelMoved = p.modWheel.has_value(); // the session puts the wheel where it was, and the next preset takes it back
     }
     setCurrent (std::move (p), isListed);
-    parametersTouched.store (true); // the next update() works out the modified flag
 }
 
 void PresetManager::parameterChanged (const juce::String&, float)
@@ -566,7 +615,9 @@ void PresetManager::update()
     const auto current = captureCurrent();
     {
         const juce::ScopedLock sl (lock);
-        const bool differs = ! samePatch (current, loaded.values);
+        auto wouldBe = loaded.values; // if it were loaded again
+        locks.keep (current.data(), wouldBe.data());
+        const bool differs = ! samePatch (current, wouldBe);
         if (std::exchange (modified, differs) == differs) return;
     }
     sendChangeMessage();

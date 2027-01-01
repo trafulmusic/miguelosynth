@@ -13,6 +13,9 @@
 //    and ties the note to the next step: its note-off comes right AFTER the next step's note-ons (same
 //    offset), so that Mono Legato slides. If the next step repeats the same note number, the note simply
 //    keeps sounding: neither off nor on is sent. If the next step is a rest the held note ends there.
+//  - Swing: every second step comes late, by up to half a step (at 2/3 the two are 2:1, as in triplets), and makes
+//    up for it. On the song's grid the pairs count from its beginning, otherwise the first step is a long one.
+//    The gate is a share of the real length.
 //  - Wrap restarts both the steps and the note pattern every `wrap` steps. When it is off the steps go
 //    round all 16 and the note pattern runs on without regard to them.
 //  - The first key after silence starts the pattern at step 1. Host stopped (or sync off): at once.
@@ -45,6 +48,7 @@ struct ArpSettings
     int         division = 22;          // index into kTempoDivisions
     float       timeMs = 125.0f;        // step length when sync is off
     float       gate = 0.5f;            // 0..1 of the step length
+    float       swing = 0.0f;           // 0..1: every second step is up to half a step late
     int         octaves = 1;            // 1..4
     int         wrap = 0;               // 1..16 steps before the pattern restarts, 0 = off
     ArpVelocity velocityMode = ArpVelocity::Key;
@@ -99,7 +103,14 @@ private:
         bool add (const ArpEvent& e);             // false if there is no room left
     };
 
-    struct StepLength { bool synced = true; double length = 1.0; }; // quarter notes, or seconds when not synced
+    struct StepLength
+    {
+        bool   synced = true;
+        double straight = 1.0;                    // without swing: quarter notes, or seconds when not synced
+        double swing = 0.0;                       // what the first step of a pair takes from the second, as a share of one: 0..0.5
+        bool   isSecond = false;
+        double real() const { return straight * (isSecond ? 1.0 - swing : 1.0 + swing); }
+    };
 
     /** Everything about time that stays constant during one process() call. */
     struct Clock
@@ -108,14 +119,17 @@ private:
         double ppq;                               // at the first sample
         bool   onGrid;                            // steps start on multiples of their length in the song
         StepLength nextStep;                      // by the current settings
-        double samples (StepLength l) const { return l.synced ? l.length / quartersPerSample : l.length * sampleRate; }
+        double samples (const StepLength& l) const { return l.synced ? l.real() / quartersPerSample : l.real() * sampleRate; }
+        double position (int pos) const { return ppq + pos * quartersPerSample; }
+        double straightSteps (const StepLength& l, int pos) const; // since the song's beginning
     };
+    struct NextStep { double samples; bool isSecond; }; // zero or less means now
 
     void removeKeys (bool onlyReleased);
     Clock makeClock (const ArpSettings&, const Transport&) const;
     void begin (const Clock&);
     void stop();
-    double samplesToNextStep (const Clock&, int pos) const;
+    NextStep findNextStep (const Clock&, int pos) const;
     void startStep (const ArpSettings&, Output&, int offset);
     void chooseNotes (const ArpSettings&, Velocities& chosen);
     int  randomIndex (const Key* pattern, int count);

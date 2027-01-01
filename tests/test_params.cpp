@@ -3,8 +3,10 @@
 #include "support/MiniTest.h"
 #include "engine/Params.h"
 
+#include <array>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
 #include <set>
 
 using namespace miguelo;
@@ -51,6 +53,101 @@ TEST_CASE ("params: block addressing matches the table order")
     CHECK (is (compParam (CmpGain), "comp_gain"));
     CHECK (is (mixerParam (MixMain), "main_volume"));
     CHECK (is (globalParam (GloQuality), "quality"));
+    CHECK (is (oscWidthParam (3), "b2_width"));
+    CHECK (is (kArpSwingParam, "arp_swing"));
+    CHECK (is (kAmpLinkParam, "amp_link"));
+}
+
+TEST_CASE ("params: what version 1.1 added comes last and leaves an older sound as it is")
+{
+    constexpr int first = 253; // version 1.0 had this many
+    CHECK (paramInfo (first - 1).id == "quality");
+    CHECK (paramInfo (first).id == "a1_width");
+    std::array<float, (size_t) kNumParams> init;
+    getDefaultValues (init.data());
+    for (int i = first; i < kNumParams; ++i) CHECK (init[(size_t) i] == 0.0f);
+
+    // Sessions, presets, automation and imported sounds depend on every range, curve, default and name of the older ones
+    uint64_t sum = 14695981039346656037u; // FNV-1a
+    auto add = [&sum] (const std::string& text) { for (const char c : text) sum = (sum ^ (uint8_t) c) * 1099511628211u; };
+    for (int i = 0; i < first; ++i)
+    {
+        const auto& p = paramInfo (i);
+        const int entries = p.firstChoices > 0 ? p.firstChoices : (int) p.choices.size(); // a list may grow at its end
+        char numbers[120];
+        std::snprintf (numbers, sizeof (numbers), " %d %d %.5g %.5g %.5g %.5g %d %d\n", (int) p.type, (int) p.curve, (double) p.min, entries > 0 ? (double) (entries - 1) : (double) p.max,
+                       (double) (p.curve == Curve::Power ? p.mid : 0.0f), (double) p.def, (int) p.reversed, (int) p.inPreset);
+        add (p.id + numbers);
+        for (int c = 0; c < entries; ++c) add (p.choices[(size_t) c] + "\n");
+    }
+    CHECK (sum == 0x55cdf057f6af39e2u);
+}
+
+TEST_CASE ("params: every parameter of a preset belongs to one section")
+{
+    std::array<int, (size_t) kNumParams> found {};
+    for (const auto& s : paramSections())
+        for (const int i : s.params) ++found[(size_t) i];
+    for (int i = 0; i < kNumParams; ++i)
+    {
+        CHECK (found[(size_t) i] == (paramInfo (i).inPreset ? 1 : 0));
+        for (const bool linked : { false, true }) CHECK (sectionOf (i, linked).params.empty() != paramInfo (i).inPreset);
+    }
+    // One oscillator can be pasted into another
+    const auto a1 = sectionOf (oscParam (0, OscVolume), false).params, b2 = sectionOf (oscParam (3, OscVolume), false).params;
+    CHECK (a1.size() == b2.size());
+    for (size_t i = 0; i < a1.size(); ++i) CHECK (paramInfo (a1[i]).label == paramInfo (b2[i]).label);
+    CHECK (sectionOf (oscWidthParam (2), false).name == "Osc B1");
+    CHECK (sectionOf (kArpSwingParam, false).name == "Arpeggiator");
+    // While they are linked, there is one envelope on the screen
+    CHECK (sectionOf (ampEnvParam (1, AmpDecay), false).name == "Amp Env B" && sectionOf (ampEnvParam (1, AmpDecay), false).params.size() == 4);
+    const auto both = sectionOf (kAmpLinkParam, true);
+    CHECK (both.name == "Amp Env A+B" && both.params.size() == 5 && sectionOf (ampEnvParam (0, AmpSustain), true).params == both.params);
+}
+
+TEST_CASE ("params: a list that has grown means the same to hosts and controllers as before")
+{
+    int grown = 0;
+    for (const auto& p : paramTable())
+    {
+        const int now = (int) p.max + 1;
+        if (p.firstChoices == 0) // everything else: just the knob
+        {
+            for (const float n : { 0.0f, 0.3f, 0.5f, 1.0f }) CHECK (hostToValue (p, n) == normalisedToValue (p, n));
+            CHECK (valueToHost (p, p.def) == valueToNormalised (p, p.def));
+            continue;
+        }
+        ++grown;
+        const int before = p.firstChoices, steps = before - 1;
+        CHECK (now > before && now < 2 * before); // there is one gap for each new entry
+
+        // Every entry has a position of its own, and the old ones that of version 1.0
+        for (int i = 0; i < now; ++i)
+        {
+            CHECK (hostToValue (p, valueToHost (p, (float) i)) == (float) i);
+            CHECK (i >= before || valueToHost (p, (float) i) == (float) i / (float) steps);
+        }
+        // What a controller sends means what it did, and so does nearly all that a line of automation passes on its way. One that starts
+        // at the first entry gets far before it meets a new one
+        int others = 0, passed = 0;
+        for (const int bits : { 7, 8 })
+            for (int c = 0; c < 1 << bits; ++c)
+                if (const float n = (float) c / (float) ((1 << bits) - 1); hostToValue (p, n) != std::round (n * (float) steps)) ++others;
+        for (int k = 0; k <= 100000; ++k)
+            if (const float n = (float) k / 100000.0f, value = hostToValue (p, n); value != std::round (n * (float) steps))
+            {
+                ++passed;
+                CHECK (value >= (float) before && n * (float) steps > (float) (steps - (now - before)));
+            }
+        CHECK (others == 0);
+        CHECK (passed > 0 && passed < 25);
+        CHECK (hostToValue (p, NAN) == 0.0f);
+
+        // A host may keep the position of a new one with 14 bits, or as a text
+        for (int i = before; i < now; ++i)
+            for (const float grid : { 16383.0f, 65535.0f, 10000.0f }) CHECK (hostToValue (p, std::round (valueToHost (p, (float) i) * grid) / grid) == (float) i);
+    }
+    CHECK (grown == 16); // the destinations of envelopes, LFOs and matrix
 }
 
 TEST_CASE ("params: knob position and text round-trip")

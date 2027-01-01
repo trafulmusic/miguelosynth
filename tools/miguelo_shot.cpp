@@ -2,7 +2,7 @@
 // Offline screenshots of the plugin window, with sound running through it so that meters, scope and
 // Miguelo are alive. No display or audio device needed.
 //
-//   miguelo_shot out.png [--scale 1.0] [--zoom 1.0] [--preset "Name"] [--init] [--set id=value]...
+//   miguelo_shot out.png [--scale 1.0] [--zoom 1.0] [--preset "Name"] [--init] [--set id=value]... [--lock id]...
 //                [--notes 48,55,60] [--velocity 0.8] [--seconds 1.0] [--release 0.0] [--bend 0.5] [--wheel 0.3]
 //                [--hover x,y] [--drag x,y,dx,dy] [--click x,y]... [--import file]...
 //
@@ -93,6 +93,12 @@ int main (int argc, char** argv)
             const int index = findParam (value.upToFirstOccurrenceOf ("=", false, false).toStdString());
             if (index < 0) { std::printf ("unknown parameter: %s\n", value.toRawUTF8()); return 1; }
             processor.setValue (index, textToValue (paramInfo (index), value.fromFirstOccurrenceOf ("=", false, false).toStdString()));
+        }
+        else if (key == "--lock")
+        {
+            const int index = findParam (value.toStdString());
+            if (index < 0) { std::printf ("unknown parameter: %s\n", value.toRawUTF8()); return 1; }
+            processor.getPresets().setLocked ({ index }, true);
         }
         else if (key == "--import")
         {

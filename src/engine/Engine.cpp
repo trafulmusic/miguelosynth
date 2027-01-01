@@ -8,7 +8,26 @@ namespace miguelo
 {
 namespace
 {
-constexpr float kGlideSeconds = 0.012f; // of a value that jumps while a note sounds
+struct Connection { int source, dest, amount; }; // the source is -1 where it is always the same
+
+constexpr auto kConnections = []
+{
+    std::array<Connection, 2 * (2 + 2 + kNumMiscSlots)> all {};
+    size_t n = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        all[n++] = { -1, modEnvParam (i, MenvDest1), modEnvParam (i, MenvAmount1) };
+        all[n++] = { -1, modEnvParam (i, MenvDest2), modEnvParam (i, MenvAmount2) };
+        all[n++] = { -1, lfoParam (i, LfoDest1), lfoParam (i, LfoAmount1) };
+        all[n++] = { -1, lfoParam (i, LfoDest2), lfoParam (i, LfoAmount2) };
+    }
+    for (int row = 0; row < kNumMiscSlots; ++row)
+    {
+        all[n++] = { miscParam (row, MiscSource), miscParam (row, MiscDest1), miscParam (row, MiscAmount1) };
+        all[n++] = { miscParam (row, MiscSource), miscParam (row, MiscDest2), miscParam (row, MiscAmount2) };
+    }
+    return all;
+}();
 } // namespace
 
 //==============================================================================
@@ -97,29 +116,84 @@ void Engine::setParams (const float* values, int samplesToNext)
     for (const auto& v : voices) anySounding = anySounding || v.isActive();
     const bool isFirst = std::exchange (snapParams, false);
 
+    const uint32_t toCome = connectionsToCome.load();
+    const auto isMade = [this] (const Connection& c) { return (c.source < 0 || p[(size_t) c.source] > 0.0f) && p[(size_t) c.dest] > 0.0f; };
+    std::array<bool, kConnections.size()> wasMade {};
+    if (toCome != 0) std::transform (kConnections.begin(), kConnections.end(), wasMade.begin(), isMade);
+
     bool changed = false;
     for (int i = 0; i < kNumParams; ++i)
     {
         const auto k = (size_t) i;
-        const bool moves = values[i] != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn);
+        const float value = values[sourceOf (i, values)];
+        const bool moves = value != target[k], goesOn = moved[k], snap = isFirst || ! (anySounding || goesOn || (lineLeft[k] > 0 && ! moves));
         if (samplesToNext > 0) moved[k] = moves;
         if (! moves && ! (snap && p[k] != target[k])) continue;
         const auto& info = paramInfo (i);
-        if (const float goal = sanitiseValue (info, values[i]); std::exchange (target[k], goal) != goal)
+        if (const float goal = sanitiseValue (info, value); std::exchange (target[k], goal) != goal)
+        {
             glideLeft[k] = std::max (kGlideSeconds * (float) sampleRate, goesOn ? (float) samplesToNext : 0.0f);
+            lineLeft[k] = 0;
+        }
 
         if (snap || info.type != ParamType::Float)
         {
             changed = changed || p[k] != target[k];
             p[k] = target[k];
         }
-        else if (p[k] != target[k] && std::find (gliding.begin(), gliding.begin() + numGliding, i) == gliding.begin() + numGliding)
-            gliding[(size_t) numGliding++] = i;
+        else if (p[k] != target[k])
+            startGliding (i);
     }
-    if (isFirst) numGliding = 0;
+    for (uint32_t c = 0; toCome != 0 && c < kConnections.size(); ++c)
+    {
+        const uint32_t bit = 1u << c;
+        if ((toCome & bit) == 0 || ! isMade (kConnections[c])) continue;
+        const auto k = (size_t) kConnections[c].amount;
+        if (! wasMade[c] && p[k] != target[k] && lineLeft[k] == 0) p[k] = 0.0f;
+        connectionsToCome.fetch_and (~bit);
+    }
+    if (isFirst) { numGliding = 0; lineLeft.fill (0); }
     if (isFirst) mainVolume.snap (mainGain (p[(size_t) mixerParam (MixMain)])); // later there may be tails, which must not jump
     if (changed || patch.revision == 0) decodeParams();
-    if (activeQuality != (int) p[(size_t) globalParam (GloQuality)]) applyQuality();
+    const int quality = alwaysUltra ? (int) Quality::Ultra : (int) p[(size_t) globalParam (GloQuality)];
+    if (activeQuality != quality) applyQuality (quality);
+}
+
+void Engine::bringIn (int amountParam) noexcept
+{
+    for (uint32_t c = 0; c < kConnections.size(); ++c)
+        if (kConnections[c].amount == amountParam) connectionsToCome.fetch_or (1u << c);
+}
+
+void Engine::moveParam (const float* values, int index, int samples)
+{
+    bool isLine = paramInfo (index).type == ParamType::Float;
+    for (const int i : { index, index + kAmpStride }) // while the amp envelopes are linked, that of part B as well
+        if (isLine && i < kNumParams && sourceOf (i, values) == index) isLine = startLine (i, values[index], samples);
+    if (! isLine) setParams (values);
+}
+
+/** False if that is a jump. */
+bool Engine::startLine (int index, float value, int samples)
+{
+    const auto k = (size_t) index;
+    const auto& info = paramInfo (index);
+    const float goal = sanitiseValue (info, value), glide = kGlideSeconds * (float) sampleRate;
+    const float from = valueToNormalised (info, target[k]), to = valueToNormalised (info, goal);
+    moved[k] = false; // that is for values without times of their own
+    if (std::fabs (to - from) * glide > (float) samples) return false;
+
+    if (lineLeft[k] == 0) line[k] = from;
+    lineLeft[k] = std::max (samples, (int) std::ceil (std::fabs (to - line[k]) * glide)); // what is left of the line before takes its time, too
+    target[k] = goal;
+    startGliding (index);
+    return true;
+}
+
+void Engine::startGliding (int index)
+{
+    const auto end = gliding.begin() + numGliding;
+    if (std::find (gliding.begin(), end, index) == end) gliding[(size_t) numGliding++] = index;
 }
 
 /** Moves the values that are on their way by n samples, in knob space so every curve feels even. */
@@ -132,12 +206,21 @@ void Engine::smoothParams (int n)
         const int i = gliding[(size_t) g];
         const auto k = (size_t) i;
         const auto& info = paramInfo (i);
-        const float part = (float) n / std::exchange (glideLeft[k], glideLeft[k] - (float) n);
-        if (part >= 1.0f || p[k] == target[k])
+        const float goal = valueToNormalised (info, target[k]);
+        const float from = lineLeft[k] > 0 ? line[k] : goal, to = lineLeft[k] > n ? lerp (from, goal, (float) n / (float) lineLeft[k]) : goal;
+        line[k] = to;
+        lineLeft[k] = std::max (0, lineLeft[k] - n);
+
+        // What a glide still has to go is the distance from the line, also while that moves on
+        const float part = glideLeft[k] > (float) n ? (float) n / glideLeft[k] : 1.0f;
+        glideLeft[k] -= (float) n;
+        if (lineLeft[k] == 0 && (part >= 1.0f || p[k] == target[k]))
             p[k] = target[k];
         else
         {
-            p[k] = normalisedToValue (info, lerp (valueToNormalised (info, p[k]), valueToNormalised (info, target[k]), part));
+            // A line that comes back right after a jump does not take the value along, away from both
+            const float before = valueToNormalised (info, p[k]), next = part < 1.0f ? lerp (before, from, part) + (to - from) : to;
+            p[k] = normalisedToValue (info, std::clamp (next, std::min (before, to), std::max (before, to)));
             gliding[(size_t) kept++] = i;
         }
     }
@@ -170,6 +253,7 @@ void Engine::decodeParams()
     arpSettings.division = arpDivision ((int) at (ArpDivision));
     arpSettings.timeMs = at (ArpTimeMs);
     arpSettings.gate = 0.01f * at (ArpGate);
+    arpSettings.swing = 0.01f * p[(size_t) kArpSwingParam];
     arpSettings.octaves = (int) at (ArpOctaves);
     arpSettings.wrap = (int) at (ArpWrap);
     arpSettings.velocityMode = (ArpVelocity) (int) at (ArpVelocityMode);
@@ -188,13 +272,15 @@ void Engine::decodeParams()
     }
 }
 
-void Engine::applyQuality()
+void Engine::applyQuality (int quality)
 {
-    activeQuality = (int) p[(size_t) globalParam (GloQuality)];
-    const int wanted = 1 << std::clamp (activeQuality, 0, 2);
+    const bool prepared = std::exchange (activeQuality, quality) >= 0;
+    const int wanted = 1 << std::clamp (quality, 0, 2);
     // At high host rates the voices already have all the headroom they need
-    oversampling = sampleRate >= 176000.0 ? 1 : sampleRate >= 88000.0 ? std::max (1, wanted / 2) : wanted;
+    const int factor = sampleRate >= 176000.0 ? 1 : sampleRate >= 88000.0 ? std::max (1, wanted / 2) : wanted;
+    if (prepared && factor == oversampling) return; // what sounds goes on
 
+    oversampling = factor;
     for (auto& v : voices) v.prepare (sampleRate, oversampling, std::min (0.5 * sampleRate, 22000.0));
     decimator.prepare (oversampling);
 }
@@ -625,6 +711,7 @@ void Engine::publishTelemetry (const float* left, const float* right, int n)
     telem.pitchBend.store (global.pitchBend, relaxed);
     telem.aftertouch.store (global.aftertouch, relaxed);
     telem.arpStep.store (arpSettings.on ? arp.currentStep() : -1, relaxed);
+    for (size_t d = 0; d < telem.modulation.size(); ++d) telem.modulation[d].store (globalMods.v[d], relaxed);
     telem.bpm.store ((float) transport.bpm, relaxed);
 }
 

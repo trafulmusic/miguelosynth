@@ -2,13 +2,37 @@
 
 #include "Panels.h"
 
+#include "engine/Oscillator.h"
+
 namespace miguelo
 {
 namespace
 {
+constexpr juce::Point<float> kTitlePlace { 9.0f, 8.0f };
+
 juce::Colour partColour (int part) { return part == 0 ? colours::partA : colours::partB; }
 juce::String partName (int part)   { return part == 0 ? "A" : "B"; }
 } // namespace
+
+//==============================================================================
+SourceHandle::SourceHandle (GuiContext& c, ModSource s, juce::Colour a) : context (c), source (s), colour (a)
+{
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    setRepaintsOnMouseActivity (true);
+    setTooltip ("Drag it onto a knob to modulate that. With Shift, in both parts");
+    setAccessible (false); // the menus of the controls do the same
+}
+
+void SourceHandle::setText (const juce::String& t, juce::Point<float> topLeft)
+{
+    text = t;
+    setBounds (getTitlePill (text, topLeft).getSmallestIntegerContainer());
+}
+
+void SourceHandle::paint (juce::Graphics& g)
+{
+    if (isMouseOverOrDragging()) drawTitlePill (g, text, {}, colour.brighter (0.5f));
+}
 
 //==============================================================================
 Panel::Panel (GuiContext& c, const juce::String& t, juce::Colour a) : context (c), accent (a), title (t) {}
@@ -23,32 +47,49 @@ void Panel::own (std::unique_ptr<juce::Component> c, juce::Rectangle<int> bounds
 void Panel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat().withTrimmedBottom (3.0f));
-    if (title.isNotEmpty()) drawTitlePill (g, title, { 9.0f, 8.0f }, accent);
+    if (title.isNotEmpty()) drawTitlePill (g, title, kTitlePlace, accent);
 }
 
-void Panel::addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name)
+void Panel::setTitle (const juce::String& text)
 {
+    if (std::exchange (title, text) == text) return;
+    if (handle != nullptr) handle->setText (text, kTitlePlace);
+    repaint();
+}
+
+void Panel::makeSource (ModSource source)
+{
+    handle = std::make_unique<SourceHandle> (context, source, accent);
+    handle->setText (title, kTitlePlace);
+    addAndMakeVisible (*handle);
+}
+
+void Panel::addCopyPaste (const juce::String& kind, int firstParam, int numParams, juce::Point<int> topRight, juce::String name, int oneMore)
+{
+    std::vector<int> params;
+    for (int i = 0; i < numParams; ++i) params.push_back (firstParam + i);
+    if (oneMore >= 0) params.push_back (oneMore);
     if (name.isEmpty()) name = title.isNotEmpty() ? title : kind;
     auto copy = std::make_unique<TinyButton> ("C", "Copy the settings of " + name);
     auto paste = std::make_unique<TinyButton> ("P", "Paste into " + name + " what was copied from another module of the same kind");
-    copy->onClick = [this, kind, name, firstParam, numParams]
+    copy->onClick = [this, kind, name, params]
     {
         auto& clipboard = context.processor.getBlockClipboard();
         clipboard.kind = kind;
         clipboard.values.clear();
-        for (int i = 0; i < numParams; ++i) clipboard.values.push_back (context.processor.getValue (firstParam + i));
+        for (const int i : params) clipboard.values.push_back (context.processor.getValue (i));
         if (context.onMessage) context.onMessage (name + " copied");
     };
-    paste->onClick = [this, kind, name, firstParam, numParams]
+    paste->onClick = [this, kind, name, params]
     {
         const auto& clipboard = context.processor.getBlockClipboard();
-        if (clipboard.kind != kind || (int) clipboard.values.size() != numParams)
+        if (clipboard.kind != kind || clipboard.values.size() != params.size())
         {
             if (context.onMessage) context.onMessage ("Nothing to paste here");
             return;
         }
         context.processor.getUndoManager().beginNewTransaction ("Paste " + name);
-        for (int i = 0; i < numParams; ++i) context.processor.setValue (firstParam + i, clipboard.values[(size_t) i]);
+        for (size_t i = 0; i < params.size(); ++i) context.processor.setValue (params[i], clipboard.values[i]);
         if (context.onMessage) context.onMessage ("Pasted into " + name);
     };
     own (std::move (copy), { topRight.x - 37, topRight.y, 17, 16 });
@@ -56,9 +97,14 @@ void Panel::addCopyPaste (const juce::String& kind, int firstParam, int numParam
 }
 
 //==============================================================================
-OscPanel::OscPanel (GuiContext& c, int osc) : Panel (c, "OSC " + partName (osc / 2) + juce::String (osc % 2 + 1), partColour (osc / 2))
+OscPanel::OscPanel (GuiContext& c, int osc)
+    : Panel (c, "OSC " + partName (osc / 2) + juce::String (osc % 2 + 1), partColour (osc / 2)),
+      width (add<Knob> ({ 338, 83, 48, 54 }, oscWidthParam (osc), accent)),
+      watcher (c.processor, { oscParam (osc, OscWave) }, [this, osc] { dimWidth (osc); })
 {
     auto id = [osc] (int p) { return oscParam (osc, p); };
+    width.setTooltip ("Pulse width. Only the pulse waves have one");
+    dimWidth (osc);
 
     add<WaveSelector> ({ 10, 33, 112, 76 }, id (OscWave), accent);
     auto& voices = add<ValueBox> ({ 10, 113, 112, 20 }, id (OscVoices), accent);
@@ -82,7 +128,14 @@ OscPanel::OscPanel (GuiContext& c, int osc) : Panel (c, "OSC " + partName (osc /
             if (knobs[row][col] >= 0)
                 add<Knob> ({ 230 + col * 54, 26 + row * 57, 48, 54 }, id (knobs[row][col]), accent);
 
-    addCopyPaste ("osc", oscParam (osc, 0), kOscStride, { 386, 8 });
+    addCopyPaste ("osc", oscParam (osc, 0), kOscStride, { 386, 8 }, {}, oscWidthParam (osc));
+}
+
+/** Not disabled: it can also be set before the wave. */
+void OscPanel::dimWidth (int osc)
+{
+    const auto wave = (Wave) (int) context.processor.getValue (oscParam (osc, OscWave));
+    width.setAlpha (UnisonOscillator::lowPart (wave, 0.0f) > 0.0f ? 1.0f : 0.4f);
 }
 
 //==============================================================================
@@ -103,17 +156,23 @@ FilterPanel::FilterPanel (GuiContext& c, int part) : Panel (c, "FILTER " + partN
 }
 
 //==============================================================================
-AmpEnvPanel::AmpEnvPanel (GuiContext& c, int part) : Panel (c, "AMP ENV " + partName (part), partColour (part))
+AmpEnvPanel::AmpEnvPanel (GuiContext& c, int p) : Panel (c, "AMP ENV " + partName (p), partColour (p)), part (p)
 {
+    makeSource (part == 0 ? ModSource::AmpEnvA : ModSource::AmpEnvB);
+    // At the same place for both parts, so that it stays under the mouse when the other panel takes over
+    add<Switch> ({ 110, 9, 50, 16 }, kAmpLinkParam, accent).setTooltip ("One envelope for both parts: that of part A");
     own (std::make_unique<EnvelopeGraph> (c, ampEnvParam (part, AmpAttack), accent), { 10, 33, 214, 100 });
     for (int i = 0; i < 4; ++i) add<Fader> ({ 234 + i * 38, 30, 34, 105 }, ampEnvParam (part, i), accent);
     addCopyPaste ("env", ampEnvParam (part, 0), kAmpStride, { 386, 8 });
 }
 
+void AmpEnvPanel::showAsLinked (bool linked) { setTitle ("AMP ENV " + (linked ? "A+B" : partName (part))); }
+
 //==============================================================================
 ModEnvPanel::ModEnvPanel (GuiContext& c, int env) : Panel (c, "MOD ENV " + juce::String (env + 1), colours::mod)
 {
     auto id = [env] (int p) { return modEnvParam (env, p); };
+    makeSource (env == 0 ? ModSource::ModEnv1 : ModSource::ModEnv2);
     for (int i = 0; i < 4; ++i) add<Fader> ({ 9 + i * 21, 28, 20, 83 }, id (MenvAttack + i), accent);
     for (int d = 0; d < 2; ++d)
     {
@@ -137,6 +196,7 @@ LfoPanel::LfoPanel (GuiContext& c, int lfo)
       })
 {
     auto id = [lfo] (int p) { return lfoParam (lfo, p); };
+    makeSource (lfo == 0 ? ModSource::Lfo1 : ModSource::Lfo2);
     add<Segments> ({ 60, 7, 76, 18 }, id (LfoTrig), juce::StringArray { "Poly", "Mono", "Free" }, accent)
         .setTooltip ("Poly: every note has its own LFO. Mono: shared, restarted by each note. Free: shared, never restarted");
     add<LfoWaveSelector> ({ 8, 31, 84, 23 }, id (LfoWaveform), accent);

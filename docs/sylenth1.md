@@ -16,7 +16,9 @@ Miguelo Synth lee los presets (`.fxp`) y los bancos (`.fxb`) de LennarDigital Sy
 La categoría se deduce del nombre (`BS` → *Bass*, `LD` → *Lead*, `PL` → *Pluck*…). Las plazas vacías de los bancos se saltan.
 
 **De dónde sacar los archivos.** Desde Sylenth1, en su menú: guardar el preset o el banco. Los bancos que se compran o se
-descargan suelen venir ya como `.fxb` o `.fxp`. Se leen los formatos de las versiones 2 y 3.
+descargan suelen venir ya como `.fxb` o `.fxp`. Se leen los formatos de las versiones 2 y 3. Si un archivo es de una versión más
+nueva que solo agrega valores al final de cada preset, se importa lo demás y el comentario del preset lo avisa. Si cambió algo
+más, la ventana dice que no conoce esa versión.
 
 ## Qué se traduce
 

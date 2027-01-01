@@ -241,7 +241,7 @@ Report play (const PresetInfo& preset, const Options& o)
     for (int i = 0; i < library.getNumPresets(); ++i)
         if (library.getPreset (i).name == preset.name && library.getPreset (i).bank == preset.bank) { library.load (i); break; }
     for (int i = 0; i < kNumParams; ++i)
-        if (paramInfo (i).inPreset) synth->getParam (i).setValueNotifyingHost (valueToNormalised (paramInfo (i), preset.values[(size_t) i]));
+        if (paramInfo (i).inPreset) synth->getParam (i).setValueNotifyingHost (synth->getParam (i).convertTo0to1 (preset.values[(size_t) i]));
     for (const auto& [index, value] : o.overrides) synth->setValue (index, value);
     synth->setModWheelFromGui (o.wheel.value_or (preset.modWheel.value_or (0.0f)));
     synth->prepareToPlay (kRate, kBlock);

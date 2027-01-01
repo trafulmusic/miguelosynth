@@ -15,6 +15,7 @@ struct HeaderActions
     std::function<void()> savePreset;
     std::function<void()> showMenu;
     std::function<void()> restoreMidiMap;
+    std::function<void (int direction)> stepPreset; // 1 = next, -1 = previous
 };
 
 class HeaderBar : public juce::Component,
@@ -29,6 +30,8 @@ public:
     void advance (const Telemetry&);
     void paint (juce::Graphics&) override;
     juce::Component& getMenuButton() { return menu; }
+    /** What is locked. Choosing something unlocks it. */
+    juce::PopupMenu makeLocksMenu();
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshPreset(); }
@@ -49,11 +52,19 @@ private:
     public:
         PresetDisplay();
         void set (int number, const juce::String& name, const juce::String& category, bool modified);
+        void makeRoomForPadlock (bool);
         void paintButton (juce::Graphics&, bool isOver, bool isDown) override;
     private:
         int number = 0;
         juce::String name, category;
-        bool modified = false;
+        bool modified = false, hasPadlock = false;
+    };
+    /** Next to the preset's name while something is locked, for that makes every preset sound different. */
+    class PadlockButton : public TinyButton
+    {
+    public:
+        PadlockButton() : TinyButton ("Locks", "Locked controls keep their value when another preset is loaded. Click to see which") {}
+        void paintButton (juce::Graphics&, bool isOver, bool isDown) override;
     };
 
     GuiContext& context;
@@ -62,6 +73,7 @@ private:
     TinyButton solo { "Solo", "Hear only the selected part" };
     TinyButton previous { "<", "Previous preset" }, next { ">", "Next preset" };
     PresetDisplay display;
+    PadlockButton padlock;
     TinyButton save { "Save", "Save as a user preset" };
     TinyButton compare { "A/B", "Compare two versions of the sound" };
     TinyButton undo { "Undo", "Undo the last change" }, redo { "Redo", "Redo" };

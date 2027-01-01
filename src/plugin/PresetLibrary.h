@@ -13,6 +13,7 @@
 // banks of Sylenth1 (.fxp, .fxb) are translated once, when they are imported.
 #pragma once
 
+#include "Favourites.h"
 #include "engine/Params.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -31,6 +32,7 @@ struct PresetInfo
     bool isInBankFile = false;      // as it was read: people also change the extension of a file
     int number = 0;                 // place in the list of its bank, counted from 1
     bool isFactory = false;
+    bool isFavourite = false;       // the library tells this of the presets in its list
     juce::File file;                // the file that holds it; none for the factory's
     std::optional<float> modWheel;  // where loading it puts the modulation wheel, 0..1
     std::array<float, (size_t) kNumParams> values {};
@@ -46,7 +48,7 @@ public:
     static juce::File getUserFolder();
     /** Such a sound counts on the wheel being where it was when it was saved. */
     static bool usesModWheel (const std::array<float, (size_t) kNumParams>& values);
-    /** By category and name. They are part of the plugin, so any thread may ask. */
+    /** By category and name. They are part of the plugin, so any thread may ask. A name is for good: the user's favourites know a sound by it. */
     static const PresetList& getFactoryPresets();
     /** The factory preset that a new instance plays: the signature sound of the synthesizer. */
     static int getStartPreset();
@@ -56,6 +58,8 @@ public:
     std::shared_ptr<const PresetList> getPresets();
     /** Reads what changed in the user folder since the last time. */
     void rescan();
+    /** The same for the stars alone, which other processes give and take as well. */
+    void rescanFavourites()                          { if (list != nullptr) publish(); }
 
     /** Writes a preset where its `bank` says: at the end of a bank file, into a subfolder, among the single ones, or into
         a new bank. Fails if there is one of this name already, unless told to replace it. Fills in the place it got. */
@@ -68,6 +72,8 @@ public:
     juce::Result remove (const PresetInfo&);
     /** Deletes the files of a whole bank. */
     juce::Result removeBank (const juce::String& bank);
+    /** Gives a preset of the list a star, or takes it away. */
+    juce::Result setFavourite (const PresetInfo&, bool isFavourite);
 
     /** What an import brought: the (last) file it wrote, the number of sounds, and that of unreadable files. */
     struct Imported { juce::File file; int count = 0, skipped = 0; };
@@ -91,12 +97,15 @@ private:
     /** Changes the sounds of a bank file next to the given one. */
     juce::Result editBank (const PresetInfo&, const std::function<void (juce::Array<juce::var>& sounds, int index)>&);
     static juce::Result importFolder (const juce::File&, Imported&);
+    /** Without another list, only the stars may have changed. */
+    void publish (std::shared_ptr<PresetList> latest = nullptr);
 
     std::map<juce::String, CachedFile> cache; // by path
 
     /** For the next rescan(): two versions within one tick of the file clock look the same. */
     void readAgain (const juce::File& file)          { cache[file.getFullPathName()].size = -1; }
     std::shared_ptr<const PresetList> list;
+    Favourites favourites;
 };
 
 } // namespace miguelo

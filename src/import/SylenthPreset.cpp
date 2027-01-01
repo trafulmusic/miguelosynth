@@ -25,6 +25,12 @@ float delayMs (float x)       { return 31.25f * std::pow (32.0f, x); }
 float delayLowCutHz (float x) { return 0.75f * 3.2328f * std::exp (9.0109f * x); }
 float delayHighCutHz (float x) { return 4.0f / 3.0f * 21120.0f * std::exp (-5.545f * x); }
 float compressorRatio (float x) { return 1.0f / (1.0f - 0.99f * x); }
+/** 480 Hz in the middle, and a factor of e^10 to either side. */
+float phaserHz (float x)
+{
+    constexpr float low = 480.0f / 22026.466f, high = 480.0f * 22026.466f;
+    return low * std::pow (high / low, x);
+}
 
 /** The two cutoff values of a file add up; the second one is taken to be in the middle. Key tracking counts from the note
     A-1 in a file and from C3 here, 51 semitones higher. */
@@ -58,6 +64,13 @@ int choice (float x, int count) { return std::clamp ((int) std::lround (x * (flo
 template <typename T, size_t count>
 T pick (const T (&list)[count], float x) { return list[choice (x, (int) count)]; }
 
+/** How long the lists of a file are, and how much of everything it holds. That never changes, while this synth may grow. */
+constexpr int kFileOscillators = 4, kFileParts = 2, kFileSteps = 16, kFileSlots = 4;
+constexpr int kFileArpModes = 10, kFileArpVelocities = 5, kFileDistTypes = 5, kFileStepDivisions = 19, kFileTempoDivisions = 36;
+static_assert (kFileOscillators <= kNumOscillators && kFileParts <= kNumParts && kFileSteps <= kNumArpSteps && kFileSlots <= kNumMiscSlots
+               && kFileArpModes <= (int) miguelo::ArpMode::Count && kFileArpVelocities <= (int) miguelo::ArpVelocity::Count
+               && kFileDistTypes <= (int) miguelo::DistType::Count && kFileStepDivisions <= kNumStepDivisions && kFileTempoDivisions <= kNumTempoDivisions);
+
 ModDest destination (float x)
 {
     const auto i = (size_t) std::lround (x * (float) kDestSteps);
@@ -74,7 +87,7 @@ bool hasTag (const uint8_t* p, const char* tag) { return std::memcmp (p, tag, 4)
 
 constexpr const char* kChunkTag = "1lys";
 constexpr size_t kChunkHeader = 20, kNameLength = 36, kOldestValues = kNumValues - 1;
-constexpr size_t kMaxPresets = 4096;
+constexpr size_t kMaxPresets = 4096, kMaxValues = 4096;
 
 float readValue (const uint8_t* p)
 {
@@ -95,7 +108,7 @@ bool looksRight (const uint8_t* record, size_t numValues)
         ++total;
         if (x >= 0.0f && x <= 1.0f && std::fabs (position - std::round (position)) < 0.02f) ++good;
     };
-    for (int o = 0; o < kNumOscillators; ++o)
+    for (int o = 0; o < kFileOscillators; ++o)
     {
         const int base = OscA1 + kNumOscValues * o;
         expect (base + OscVoiceCounts, 8);
@@ -105,13 +118,13 @@ bool looksRight (const uint8_t* record, size_t numValues)
         expect (base + OscRetrigs, 1);
         expect (base + OscInverted, 1);
     }
-    for (int s = 0; s < kNumArpSteps; ++s) expect (StepHolds + s, 1);
+    for (int s = 0; s < kFileSteps; ++s) expect (StepHolds + s, 1);
     for (int i = ArpOn; i < EnvLfoDests; ++i) expect (i, 1);
     for (int i = EnvLfoDests; i < SelectedPart; ++i) expect (i, kDestSteps);
     if (10 * good < 9 * total) return false;
 
     good = 0;
-    if (numValues == kNumValues) expect (EqTwoPole, 1); else good = 1;
+    if (numValues >= kNumValues) expect (EqTwoPole, 1); else good = 1;
     return good == 1;
 }
 
@@ -146,21 +159,26 @@ std::string readChunk (const uint8_t* chunk, size_t size, const std::string& pre
     // have to divide what follows evenly, and both the first and the last one have to look right.
     Layout layout { littleEndian (chunk + 12), kNameLength };
     size_t count = std::clamp<size_t> (littleEndian (chunk + 8), 1, kMaxPresets);
-    const bool isKnown = (layout.numValues == kNumValues || layout.numValues == kOldestValues)
-                      && 4 * layout.numValues <= bodySize && looksRight (body, layout.numValues);
+    bool isKnown = (layout.numValues == kNumValues || layout.numValues == kOldestValues)
+                && 4 * layout.numValues <= bodySize && looksRight (body, layout.numValues);
     if (! isKnown)
     {
-        bool found = false;
+        const Layout header = layout;
         for (const size_t values : { (size_t) kNumValues, kOldestValues })
             for (const size_t name : { kNameLength, (size_t) 32, (size_t) 28, (size_t) 24, (size_t) 0 })
-                if (const Layout l { values, name }; ! found && bodySize >= l.size() && bodySize % l.size() == 0
+                if (const Layout l { values, name }; ! isKnown && bodySize >= l.size() && bodySize % l.size() == 0
                                                      && looksRight (body, values) && looksRight (body + bodySize - l.size(), values))
                 {
                     layout = l;
                     count = std::min (bodySize / l.size(), kMaxPresets);
-                    found = true;
+                    isKnown = true;
                 }
-        if (! found) return "This version of the Sylenth1 format is not known.";
+
+        // A newer version may have added values at the end of each record. What we know has to be where the header says
+        const size_t last = (count - 1) * header.size();
+        if (! isKnown && header.numValues > kNumValues && header.numValues <= kMaxValues && last + 4 * header.numValues <= bodySize)
+            dest.isNewer = isKnown = looksRight (body, header.numValues) && looksRight (body + last, header.numValues);
+        if (! isKnown) return "This version of the Sylenth1 format is not known.";
     }
 
     for (size_t i = 0; i < count; ++i)
@@ -170,7 +188,7 @@ std::string readChunk (const uint8_t* chunk, size_t size, const std::string& pre
         if (! looksRight (body + start, layout.numValues)) continue;
 
         Patch p;
-        for (size_t v = 0; v < layout.numValues; ++v) p.raw[v] = std::clamp (readValue (body + start + 4 * v), 0.0f, 1.0f);
+        for (size_t v = 0; v < std::min (layout.numValues, p.raw.size()); ++v) p.raw[v] = std::clamp (readValue (body + start + 4 * v), 0.0f, 1.0f);
         p.name = latin1ToUtf8 (body + nameStart, std::min (layout.nameLength, bodySize - nameStart));
         if (dest.isBank && layout.nameLength > 0 && p.name.empty()) p.name = "Init";
         if (p.name.empty()) p.name = dest.isBank || presetName.empty() ? "Sound " + std::to_string (i + 1) : presetName;
@@ -251,7 +269,7 @@ void toParameters (const Patch& patch, float* values)
     const bool sync = isOn (SyncOn);
 
     //==== Oscillators
-    for (int o = 0; o < kNumOscillators; ++o)
+    for (int o = 0; o < kFileOscillators; ++o)
     {
         const int from = OscA1 + kNumOscValues * o;
         set (oscParam (o, OscWave), (float) pick (kWaves, x (from + OscWaves)));
@@ -270,7 +288,7 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Filters
     const float keytrack = x (CtrlKeytrack);
-    for (int f = 0; f < kNumParts; ++f)
+    for (int f = 0; f < kFileParts; ++f)
     {
         const int from = f == 0 ? FilterA : FilterB;
         const auto own = f == 0 ? FilterInput::PartA : FilterInput::PartB;
@@ -310,7 +328,7 @@ void toParameters (const Patch& patch, float* values)
         set (lfoParam (l, LfoTrig), (float) (free ? LfoTrigger::Free : LfoTrigger::Poly));
         set (lfoParam (l, LfoSync), sync && ! free);
         set (lfoParam (l, LfoRate), lfoHz (x (from + LfoRates)));
-        set (lfoParam (l, LfoDivision), (float) choice (x (from + LfoRates), kNumTempoDivisions));
+        set (lfoParam (l, LfoDivision), (float) choice (x (from + LfoRates), kFileTempoDivisions));
         set (lfoParam (l, LfoGain), percent (from + LfoGains));
         set (lfoParam (l, LfoOffset), bipolar (from + LfoOffsets));
     }
@@ -331,7 +349,7 @@ void toParameters (const Patch& patch, float* values)
         route (lfoParam (i, LfoDest1), lfoParam (i, LfoAmount1), EnvLfoDests + 4 + 2 * i, EnvLfoAmounts + 4 + 2 * i);
         route (lfoParam (i, LfoDest2), lfoParam (i, LfoAmount2), EnvLfoDests + 5 + 2 * i, EnvLfoAmounts + 5 + 2 * i);
     }
-    for (int m = 0; m < kNumMiscSlots; ++m)
+    for (int m = 0; m < kFileSlots; ++m)
     {
         set (miscParam (m, MiscSource), (float) pick (kSources, x (MiscSlots + 3 * m + 2)));
         route (miscParam (m, MiscDest1), miscParam (m, MiscAmount1), MiscDests + 2 * m, MiscSlots + 3 * m);
@@ -340,15 +358,15 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Arpeggiator
     set (arpParam (miguelo::ArpOn), isOn (ArpOn));
-    set (arpParam (ArpModeSel), (float) choice (x (ArpMode), (int) miguelo::ArpMode::Count));
+    set (arpParam (ArpModeSel), (float) choice (x (ArpMode), kFileArpModes));
     set (arpParam (ArpSync), sync);
-    set (arpParam (ArpDivision), (float) choice (x (ArpTime), kNumStepDivisions));
+    set (arpParam (ArpDivision), (float) choice (x (ArpTime), kFileStepDivisions));
     set (arpParam (ArpTimeMs), arpStepMs (x (ArpTime)));
     set (arpParam (miguelo::ArpGate), percent (ArpGate));
     set (arpParam (ArpOctaves), 1.0f + 3.0f * x (ArpOctave));
     set (arpParam (miguelo::ArpWrap), 16.0f * x (ArpWrap));
-    set (arpParam (ArpVelocityMode), (float) choice (x (ArpVelocity), (int) miguelo::ArpVelocity::Count));
-    for (int s = 0; s < kNumArpSteps; ++s)
+    set (arpParam (ArpVelocityMode), (float) choice (x (ArpVelocity), kFileArpVelocities));
+    for (int s = 0; s < kFileSteps; ++s)
     {
         set (arpStepParam (s, StepVelocity), 127.0f * x (StepVelocities + s));
         set (arpStepParam (s, StepTranspose), std::round (48.0f * x (StepTransposes + s)) - 24.0f);
@@ -357,18 +375,18 @@ void toParameters (const Patch& patch, float* values)
 
     //==== Effects
     set (distParam (miguelo::DistOn), isOn (DistOn));
-    set (distParam (DistTypeSel), (float) choice (x (DistType), (int) miguelo::DistType::Count));
+    set (distParam (DistTypeSel), (float) choice (x (DistType), kFileDistTypes));
     set (distParam (miguelo::DistAmount), percent (DistAmount));
     set (distParam (miguelo::DistMix), percent (DistMix));
 
     set (phaserParam (PhsOn), isOn (PhaserOn));
-    set (phaserParam (PhsFreq), normalisedToValue (paramInfo (phaserParam (PhsFreq)), x (PhaserCenter)));
+    set (phaserParam (PhsFreq), phaserHz (x (PhaserCenter)));
     set (phaserParam (PhsSpread), percent (PhaserSpread));
     set (phaserParam (PhsOffset), bipolar (PhaserOffset));
     set (phaserParam (PhsWidth), percent (PhaserWidth));
     set (phaserParam (PhsSync), sync);
     set (phaserParam (PhsRate), lfoHz (x (PhaserLfoRate)));
-    set (phaserParam (PhsDivision), (float) choice (x (PhaserLfoRate), kNumTempoDivisions));
+    set (phaserParam (PhsDivision), (float) choice (x (PhaserLfoRate), kFileTempoDivisions));
     set (phaserParam (PhsGain), percent (PhaserLfoGain));
     set (phaserParam (PhsFeedback), percent (PhaserFeedback));
     set (phaserParam (PhsMix), percent (PhaserMix));

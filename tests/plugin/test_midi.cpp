@@ -3,9 +3,23 @@
 #include "plugin/PluginProcessor.h"
 #include "support/MiniTest.h"
 
+#include <cstdlib>
+#include <new>
 #include <thread>
 
 using namespace miguelo;
+
+// Every test may see how often its thread asks for memory
+static thread_local int allocations = 0;
+
+void* operator new (std::size_t size)
+{
+    ++allocations;
+    if (void* memory = std::malloc (std::max<std::size_t> (1, size))) return memory;
+    throw std::bad_alloc();
+}
+void operator delete (void* memory) noexcept              { std::free (memory); }
+void operator delete (void* memory, std::size_t) noexcept { std::free (memory); }
 
 namespace
 {
@@ -99,6 +113,22 @@ struct FakeHost : juce::AudioPlayHead
     juce::Optional<PositionInfo> getPosition() const override { return info; }
 };
 } // namespace
+
+TEST_CASE ("midi: the audio thread asks for no memory, not even when a parameter moves for the first time")
+{
+    MigueloProcessor synth; // nobody has moved anything yet
+    synth.prepareToPlay (48000.0, 512);
+    juce::AudioBuffer<float> audio (2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+    for (int cc = 0; cc < 128; ++cc) midi.addEvent (juce::MidiMessage::controllerEvent (1, cc, 100), 1 + cc);
+    midi.addEvent (juce::MidiMessage::pitchWheel (1, 9000), 200);
+
+    const int before = allocations;
+    for (int i = 0; i < kNumParams; ++i) synth.getParam (i).setValueNotifyingHost (synth.getParam (i).getValue() < 0.5f ? 1.0f : 0.0f); // as the wrappers do
+    synth.processBlock (audio, midi);
+    CHECK (allocations == before);
+}
 
 TEST_CASE ("midi: notes start and end at their sample")
 {
@@ -236,6 +266,13 @@ TEST_CASE ("midi: a controller moves what the Sync switch shows")
         CHECK_NEAR (rig.synth.getValue (synced ? rate : division), otherBefore, 0.0f);
     }
 
+    // While playing, the parameter follows a little later, and what the switch shows then is what counts
+    rig.play (Rig::controller (cc, 127, 0));
+    rig.synth.setValue (sync, 0.0f);
+    rig.synth.update();
+    CHECK_NEAR (rig.synth.getValue (rate), paramInfo (rate).max, 1.0e-3f);
+    CHECK_NEAR (rig.synth.getValue (division), paramInfo (division).min, 1.0e-3f);
+
     // The arpeggiator goes from slow to fast, whatever the unit
     rig.synth.setValue (arpParam (ArpSync), 0.0f);
     map.assign (arpParam (ArpDivision), 30);
@@ -319,6 +356,34 @@ TEST_CASE ("midi: a wheel message after a program change is stronger than the po
     CHECK_NEAR (change (up, -1), 96.0f, 1.0e-3f);
     CHECK_NEAR (change (plain, -1), 0.0f, 1.0e-3f);
     CHECK_NEAR (change (up, 5), 5.0f, 1.0e-3f);
+}
+
+TEST_CASE ("midi: a wheel message counts also if it comes while the program before it is being loaded")
+{
+    struct Loader final : juce::AudioPlayHead
+    {
+        explicit Loader (MigueloProcessor& s) : synth (s) {}
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            synth.update(); // what the message thread does while this block is being played
+            return {};
+        }
+        MigueloProcessor& synth;
+    };
+    for (const bool isExport : { false, true })
+    {
+        Rig rig;
+        rig.synth.getPresets().loadFactoryPreset (5);
+        rig.synth.setNonRealtime (isExport);
+        rig.play (Rig::program (3));
+        Loader loader (rig.synth);
+        rig.synth.setPlayHead (&loader);
+        rig.play (Rig::controller (1, 32, 100));
+        rig.synth.setPlayHead (nullptr);
+        CHECK (rig.synth.getPresets().getCurrentProgram() == 3);
+        rig.play();
+        CHECK_NEAR (rig.synth.getTelemetry().modWheel.load(), 32.0f / 127.0f, 1.0e-6f);
+    }
 }
 
 TEST_CASE ("midi: an export plays a program at once, also while the one before is still being loaded")
@@ -445,6 +510,49 @@ TEST_CASE ("midi: an export follows automation also while the program is being l
     CHECK_GT (rig.playNote(), 0.05f);
 }
 
+TEST_CASE ("midi: what an export has automated after a program change stays when the program is loaded")
+{
+    struct Moves : juce::AudioProcessorParameter::Listener
+    {
+        void parameterValueChanged (int, float) override { ++count; }
+        void parameterGestureChanged (int, bool) override {}
+        int count = 0;
+    };
+    const int voices = oscParam (0, OscVoices), pan = oscParam (0, OscPan), phase = oscParam (0, OscPhase);
+    for (const bool isExport : { false, true })
+    {
+        Rig rig;
+        const LoudAndMute programs (rig.synth, 1);
+        rig.synth.setNonRealtime (isExport);
+        for (const int i : { pan, phase }) rig.synth.getParam (i).setValueNotifyingHost (1.0f); // this was for the sound before
+        rig.play (Rig::program (programs.loud));
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.setValue (phase, paramInfo (phase).def);
+        CHECK_LT (rig.playNote(), 1.0e-3f);
+        Moves moves;
+        rig.synth.getParam (phase).addListener (&moves);
+        rig.synth.update();
+        rig.synth.getParam (phase).removeListener (&moves);
+        CHECK (moves.count == 0); // a host that is writing automation hears only of what moves
+        CHECK (rig.synth.getPresets().getCurrent().name == "Loud" && juce::exactlyEqual (rig.synth.getValue (pan), paramInfo (pan).def));
+        // While playing, that is only some milliseconds, and the program takes with it what has been moved meanwhile
+        CHECK (rig.synth.getPresets().isModified() == isExport && juce::exactlyEqual (rig.synth.getValue (voices), 0.0f) == isExport);
+        CHECK ((rig.playNote() < 1.0e-3f) == isExport);
+
+        rig.play (Rig::program (programs.loud)); // and that for this one
+        rig.synth.update();
+        CHECK (! rig.synth.getPresets().isModified());
+        CHECK_GT (rig.playNote(), 0.05f);
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.setCurrentProgram (programs.loud); // in the host's window
+        CHECK_GT (rig.playNote(), 0.05f);
+        std::thread ([&] { rig.synth.setCurrentProgram (programs.loud); }).join(); // not played before it is loaded, in no case
+        rig.synth.getParam (voices).setValueNotifyingHost (0.0f);
+        rig.synth.update();
+        CHECK_GT (rig.playNote(), 0.05f);
+    }
+}
+
 TEST_CASE ("midi: an export goes on with its program after one that does not exist")
 {
     Rig rig;
@@ -456,6 +564,13 @@ TEST_CASE ("midi: an export goes on with its program after one that does not exi
     rig.synth.update();
     CHECK (rig.synth.getPresets().getCurrent().name == "Loud");
     CHECK_GT (rig.playNote(), 0.05f);
+
+    // And what comes right after the export counts as well
+    rig.play (Rig::program (programs.loud));
+    rig.synth.setNonRealtime (false);
+    rig.play (Rig::program (programs.mute));
+    rig.synth.update();
+    CHECK (rig.synth.getPresets().getCurrent().name == "Mute");
 }
 
 TEST_CASE ("midi: keys, pedal and controllers are followed while the host bypasses the synth")
@@ -555,6 +670,87 @@ TEST_CASE ("midi: assignments that cannot be saved count until the host is close
         CHECK (another.synth.getMidiMap().getCcFor (pan) == paramInfo (pan).defaultCC);
     }
     file.deleteRecursively();
+}
+
+TEST_CASE ("midi: what a later version has assigned stays in midi-map.json until somebody takes its controller")
+{
+    const int drive = filterParam (0, FltDrive), pan = oscParam (3, OscPan);
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
+    file.replaceWithText (R"({ "format": "miguelo-midi-map", "news": 7, "cc": { "20": ")" + juce::String (paramInfo (drive).id) + R"(", "74": "of_a_later_version", "75": "another_one" } })");
+    const auto assigned = [&file] (int cc) { return juce::JSON::parse (file)["cc"][juce::Identifier (juce::String (cc))].toString(); };
+    Rig rig;
+    auto& map = rig.synth.getMidiMap();
+    CHECK (map.getCcFor (drive) == 20);
+    map.assign (pan, 75);
+    CHECK (assigned (20) == juce::String (paramInfo (drive).id) && assigned (75) == juce::String (paramInfo (pan).id));
+    map.clear (pan);
+    CHECK (assigned (75).isEmpty());
+    CHECK (assigned (74) == "of_a_later_version" && (int) juce::JSON::parse (file)["news"] == 7);
+
+    const auto elsewhere = file.getSiblingFile ("midi-map elsewhere.json");
+    CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk()); // even if the file cannot be deleted
+    map.resetToDefaults();
+    CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file));
+    map.assign (pan, 75);
+    CHECK (assigned (74) == juce::String (paramInfo (filterCtrlParam (FcCutoff)).id));
+    file.deleteFile();
+}
+
+TEST_CASE ("midi: no assignment gets lost when midi-map.json is damaged or out of reach")
+{
+    const int drive = filterParam (0, FltDrive), pan = oscParam (3, OscPan), driveB = filterParam (1, FltDrive);
+    const auto file = PresetLibrary::getUserFolder().getSiblingFile ("midi-map.json");
+    const auto elsewhere = file.getSiblingFile ("midi-map elsewhere.json"), damaged = file.getSiblingFile ("midi-map (damaged).json");
+    // It is there but cannot be read, as when another program has it open
+    const auto lock = [&] { CHECK (file.moveFileTo (elsewhere) && file.getChildFile ("in the way").createDirectory().wasOk()); };
+    const auto unlock = [&] { CHECK (file.deleteRecursively() && elsewhere.moveFileTo (file)); };
+    file.deleteFile();
+    {
+        Rig rig;
+        rig.synth.getMidiMap().assign (drive, 20);
+    }
+    lock();
+    {
+        Rig rig;
+        auto& map = rig.synth.getMidiMap();
+        const int cutoff = filterCtrlParam (FcCutoff);
+        CHECK (paramInfo (cutoff).defaultCC >= 0 && map.getCcFor (cutoff) == paramInfo (cutoff).defaultCC);
+        map.assign (pan, 21);
+        CHECK (map.getCcFor (pan) == 21); // for the time being
+        unlock();
+        map.assign (pan, 22);
+        CHECK (map.getCcFor (pan) == 22 && map.getCcFor (drive) == 20);
+
+        lock(); // now that we know what it holds, a change can wait until it is back
+        map.assign (driveB, 23);
+        unlock();
+        map.assign (pan, 24);
+        CHECK (map.getCcFor (driveB) == 23 && map.getCcFor (pan) == 24 && map.getCcFor (drive) == 20);
+    }
+    lock();
+    {
+        Rig rig;
+        rig.synth.getMidiMap().resetToDefaults(); // whatever it holds
+        unlock();
+        rig.synth.getMidiMap().assign (pan, 25);
+    }
+    {
+        Rig rig;
+        CHECK (rig.synth.getMidiMap().getCcFor (pan) == 25 && rig.synth.getMidiMap().getCcFor (driveB) == paramInfo (driveB).defaultCC);
+    }
+
+    const auto text = file.loadFileAsString(), half = text.substring (0, text.length() / 2);
+    file.replaceWithText (half, false, false, nullptr);
+    {
+        Rig rig;
+        rig.synth.getMidiMap().assign (drive, 20);
+    }
+    CHECK (damaged.loadFileAsString() == half);
+    {
+        Rig rig;
+        CHECK (rig.synth.getMidiMap().getCcFor (drive) == 20);
+    }
+    for (const auto& f : { file, damaged }) f.deleteFile();
 }
 
 TEST_CASE ("midi: hosts that give no song position do not freeze the arpeggiator")

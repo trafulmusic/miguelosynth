@@ -2,6 +2,7 @@
 
 #include "Params.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <unordered_map>
@@ -114,7 +115,8 @@ const Choices& destNames()
                              "Reso A", "Reso B", "Reso AB",
                              "Mix A", "Mix B", "Mix AB",
                              "LFO 1 Rate", "LFO 1 Gain", "LFO 2 Rate", "LFO 2 Gain",
-                             "Distort Amount", "Phaser Freq", "Delay Mix", "Reverb Mix" };
+                             "Distort Amount", "Phaser Freq", "Delay Mix", "Reverb Mix",
+                             "Width A", "Width B", "Width AB" };
     return c;
 }
 /** Names of count divisions; index turns a choice into its place in kTempoDivisions. */
@@ -134,11 +136,15 @@ std::vector<ParamInfo> buildTable()
     Builder b;
     b.table.reserve ((size_t) kNumParams);
 
+    auto destination = [&b] (std::string id, std::string name, std::string label)
+    {
+        b.choice (std::move (id), std::move (name), std::move (label), destNames(), 0).firstChoices = 33;
+    };
     const auto divisions = divisionNames (kNumTempoDivisions, [] (int i) { return i; });
     const auto arpDivisions = divisionNames (kNumStepDivisions, arpDivision);
     const auto delayDivisions = divisionNames (kNumStepDivisions, delayDivision);
 
-    static_assert ((int) Wave::Count == 9 && (int) LfoWave::Count == 11 && (int) ModSource::Count == 16 && (int) ModDest::Count == 33);
+    static_assert ((int) Wave::Count == 9 && (int) LfoWave::Count == 11 && (int) ModSource::Count == 16 && (int) ModDest::Count == 36);
 
     //==== Oscillators
     const char* oscIds[]   { "a1", "a2", "b1", "b2" };
@@ -200,9 +206,9 @@ std::vector<ParamInfo> buildTable()
         b.power   (i + "decay", n + "Decay", "D", "ms", 0.0f, 30000.0f, 700.0f, 400.0f);
         b.percent (i + "sustain", n + "Sustain", "S", 0.0f);
         b.power   (i + "release", n + "Release", "R", "ms", 0.0f, 30000.0f, 700.0f, 200.0f);
-        b.choice  (i + "dest1", n + "Dest 1", "Dest 1", destNames(), 0);
+        destination (i + "dest1", n + "Dest 1", "Dest 1");
         b.bipolar (i + "amount1", n + "Amount 1", "Amount 1");
-        b.choice  (i + "dest2", n + "Dest 2", "Dest 2", destNames(), 0);
+        destination (i + "dest2", n + "Dest 2", "Dest 2");
         b.bipolar (i + "amount2", n + "Amount 2", "Amount 2");
     }
 
@@ -218,9 +224,9 @@ std::vector<ParamInfo> buildTable()
         b.choice  (i + "div", n + "Division", "Rate", divisions, find (divisions, "1/4"));
         b.percent (i + "gain", n + "Gain", "Gain", 100.0f).defaultCC = cc + 1;
         b.bipolar (i + "offset", n + "Offset", "Offset").defaultCC = cc + 2;
-        b.choice  (i + "dest1", n + "Dest 1", "Dest 1", destNames(), 0);
+        destination (i + "dest1", n + "Dest 1", "Dest 1");
         b.bipolar (i + "amount1", n + "Amount 1", "Amount 1");
-        b.choice  (i + "dest2", n + "Dest 2", "Dest 2", destNames(), 0);
+        destination (i + "dest2", n + "Dest 2", "Dest 2");
         b.bipolar (i + "amount2", n + "Amount 2", "Amount 2");
     }
 
@@ -229,9 +235,9 @@ std::vector<ParamInfo> buildTable()
     {
         const std::string i = "misc" + std::to_string (m + 1) + "_", n = "Misc " + std::to_string (m + 1) + " ";
         b.choice  (i + "source", n + "Source", "Source", sourceNames(), 0);
-        b.choice  (i + "dest1", n + "Dest 1", "Dest 1", destNames(), 0);
+        destination (i + "dest1", n + "Dest 1", "Dest 1");
         b.bipolar (i + "amount1", n + "Amount 1", "Amount 1");
-        b.choice  (i + "dest2", n + "Dest 2", "Dest 2", destNames(), 0);
+        destination (i + "dest2", n + "Dest 2", "Dest 2");
         b.bipolar (i + "amount2", n + "Amount 2", "Amount 2");
     }
 
@@ -349,6 +355,12 @@ std::vector<ParamInfo> buildTable()
     quality.inPreset = false;
     quality.automatable = false;
 
+    //==== Version 1.1
+    for (int o = 0; o < kNumOscillators; ++o)
+        b.bipolar (std::string (oscIds[o]) + "_width", std::string (oscNames[o]) + " Pulse Width", "Width");
+    b.percent ("arp_swing", "Arp Swing", "Swing", 0.0f);
+    b.toggle  ("amp_link", "Amp Env Link", "Link", false);
+
     return std::move (b.table);
 }
 
@@ -400,6 +412,56 @@ std::string lower (std::string s)
 }
 
 } // namespace
+
+//==============================================================================
+const std::vector<ParamSection>& paramSections()
+{
+    static const std::vector<ParamSection> sections = []
+    {
+        std::vector<ParamSection> all;
+        auto add = [&all] (std::string name, int first, int count, std::initializer_list<int> later = {})
+        {
+            ParamSection s { std::move (name), {} };
+            for (int i = 0; i < count; ++i) s.params.push_back (first + i);
+            s.params.insert (s.params.end(), later);
+            all.push_back (std::move (s));
+        };
+        const std::string part[kNumParts] { "A", "B" };
+        for (int o = 0; o < kNumOscillators; ++o) add ("Osc " + part[o / 2] + std::to_string (o % 2 + 1), oscParam (o, 0), kOscStride, { oscWidthParam (o) });
+        for (int f = 0; f < kNumParts; ++f)       add ("Filter " + part[f], filterParam (f, 0), kFltStride);
+        add ("Filter Ctrl", kFcBase, kFcStride);
+        for (int p = 0; p < kNumParts; ++p)       add ("Amp Env " + part[p], ampEnvParam (p, 0), kAmpStride);
+        add ("Amp Env Link", kAmpLinkParam, 1);
+        for (int e = 0; e < 2; ++e) add ("Mod Env " + std::to_string (e + 1), modEnvParam (e, 0), kMenvStride);
+        for (int l = 0; l < 2; ++l) add ("LFO " + std::to_string (l + 1), lfoParam (l, 0), kLfoStride);
+        add ("Mod Matrix", kMiscBase, kNumMiscSlots * kMiscStride);
+        add ("Arpeggiator", kArpBase, kArpStride + kNumArpSteps * kStepStride, { kArpSwingParam });
+        add ("Distortion", kDistBase, kDistStride);
+        add ("Phaser", kPhaserBase, kPhsStride);
+        add ("Chorus", kChorusBase, kChoStride);
+        add ("EQ", kEqBase, kEqStride);
+        add ("Reverb", kReverbBase, kRevStride);
+        add ("Delay", kDelayBase, kDlyStride);
+        add ("Compressor", kCompBase, kCmpStride);
+        add ("Mixer", kMixerBase, kMixStride);
+        add ("Voice", kGlobalBase, GloSolo);
+        return all;
+    }();
+    return sections;
+}
+
+ParamSection sectionOf (int param, bool ampsAreLinked)
+{
+    if (ampsAreLinked && (param == kAmpLinkParam || (param >= kAmpBase && param < kAmpBase + kNumParts * kAmpStride)))
+    {
+        ParamSection both { "Amp Env A+B", { kAmpLinkParam } };
+        for (int i = 0; i < kAmpStride; ++i) both.params.push_back (ampEnvParam (0, i));
+        return both;
+    }
+    for (const auto& s : paramSections())
+        if (std::find (s.params.begin(), s.params.end(), param) != s.params.end()) return s;
+    return {};
+}
 
 //==============================================================================
 const std::vector<ParamInfo>& paramTable()
@@ -454,6 +516,26 @@ float valueToNormalised (const ParamInfo& p, float v)
 
     n = std::clamp (n, 0.0f, 1.0f);
     return p.reversed ? 1.0f - n : n;
+}
+
+float hostToValue (const ParamInfo& p, float position)
+{
+    if (p.firstChoices == 0) return normalisedToValue (p, position);
+
+    // Just wide enough for a position with 14 bits or four decimals: a line of automation that passes here should not hit it by accident
+    constexpr float tolerance = 1.0f / 1024.0f;
+    const float last = (float) p.firstChoices - 1.0f; // of the first version
+    const float x = std::isfinite (position) ? std::clamp (position, 0.0f, 1.0f) * last : 0.0f, below = std::floor (x);
+    const float added = 2.0f * last - below;
+    return std::fabs (x - below - 0.5f) < tolerance && added <= p.max ? added : std::round (x);
+}
+
+float valueToHost (const ParamInfo& p, float value)
+{
+    if (p.firstChoices == 0) return valueToNormalised (p, value);
+
+    const float last = (float) p.firstChoices - 1.0f, entry = sanitiseValue (p, value);
+    return (entry <= last ? entry : 2.0f * last + 0.5f - entry) / last;
 }
 
 std::string valueToText (const ParamInfo& p, float v)

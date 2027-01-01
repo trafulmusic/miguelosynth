@@ -40,6 +40,7 @@ void PatchSettings::decode (const float* p)
         d.detune = 0.01f * at (OscDetune);
         d.stereo = 0.01f * at (OscStereo);
         d.pan = 0.01f * at (OscPan);
+        d.width = 0.01f * p[oscWidthParam (o)];
         d.polarity = at (OscInvert) >= 0.5f ? -1.0f : 1.0f;
         d.retrig = at (OscRetrig) >= 0.5f;
     }
@@ -91,6 +92,7 @@ void PatchSettings::decode (const float* p)
                 case ModDest::PitchA: case ModDest::PitchB:       amount = pitchModSemitones (a); break;
                 case ModDest::CutoffA: case ModDest::CutoffB:     amount = 12.0f * kModOctaves * a; break;
                 case ModDest::PanA: case ModDest::PanB:           amount = kPanModDepth * a; break;
+                case ModDest::WidthA: case ModDest::WidthB:       amount = kWidthModDepth * a; break;
                 case ModDest::ResoA: case ModDest::ResoB:         amount = kResoModDepth * a; break;
                 case ModDest::MixA: case ModDest::MixB:           amount = kMixModDepth * a; break;
                 default: break;
@@ -98,8 +100,8 @@ void PatchSettings::decode (const float* p)
             routes[(size_t) numRoutes++] = { source, target, amount };
         };
 
-        // VolumeA, VolumeB, VolumeAB, PanA, PanB, PanAB, ... up to MixAB
-        if (d <= (int) ModDest::MixAB && (d - 1) % 3 == 2)
+        // VolumeA, VolumeB, VolumeAB, PanA, PanB, PanAB, ... up to MixAB, and Width
+        if ((d <= (int) ModDest::MixAB && (d - 1) % 3 == 2) || d == (int) ModDest::WidthAB)
         {
             push ((ModDest) (d - 2));
             push ((ModDest) (d - 1));
@@ -351,6 +353,7 @@ void Voice::render (const PatchSettings& s, const GlobalModulation& g, float* bu
             b.gain = polarity[(size_t) o] * std::clamp (os.volume + mods.part (ModDest::VolumeA, part), 0.0f, kMostGain);
             if (! renderOsc[part]) b.gain = 0.0f; // costs next to nothing, and it stays in step with the others
             b.phaseMod = mods.part (ModDest::PhaseA, part);
+            b.width = std::clamp (os.width + mods.part (ModDest::WidthA, part), -1.0f, 1.0f);
             osc[(size_t) o].process (b, oscL[part], oscR[part], ni, internalRate, maxPartial);
         }
 

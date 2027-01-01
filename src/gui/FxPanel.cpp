@@ -343,6 +343,7 @@ public:
     }
 
     void setSelected (bool s) { if (std::exchange (selected, s) != s) repaint(); }
+    void setModulated (bool m) { if (std::exchange (modulated, m) != m) repaint(); }
 
     void paint (juce::Graphics& g) override
     {
@@ -353,6 +354,11 @@ public:
             g.fillRoundedRectangle (r.withTrimmedRight (-10.0f), 7.0f);
         }
         drawLabel (g, name, r.withTrimmedLeft (25.0f), FontWeight::SemiBold, 13.0f, selected ? colours::fx : (isMouseOver (true) ? colours::cream : colours::creamDim), juce::Justification::centredLeft);
+        if (modulated)
+        {
+            g.setColour (colours::mod);
+            g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ r.getRight() - 9.0f, r.getCentreY() }));
+        }
     }
 
     void mouseDown (const juce::MouseEvent&) override { select(); }
@@ -368,7 +374,7 @@ private:
     Switch lamp;
     std::function<void()> select;
     const juce::String name;
-    bool selected = false;
+    bool selected = false, modulated = false;
 };
 
 //==============================================================================
@@ -510,8 +516,9 @@ public:
         add<ValueBox> ({ 296, 8, 58, 40 }, arpParam (ArpOctaves), accent);
         add<ValueBox> ({ 360, 8, 58, 40 }, arpParam (ArpWrap), accent);
         add<ValueBox> ({ 424, 8, 88, 40 }, arpParam (ArpVelocityMode), accent);
+        add<Knob> ({ 518, 2, 46, 58 }, kArpSwingParam, accent).setTooltip ("Every second step comes later. 67 % is a triplet feel");
         const auto& info = pageInfo (FxPanel::Arp);
-        addCopyPaste (info.tab, info.firstParam, info.numParams, { 640, 8 });
+        addCopyPaste (info.tab, info.firstParam, info.numParams, { 640, 8 }, {}, kArpSwingParam);
         for (int half = 0; half < 2; ++half)
             addCopyPaste ("steps", arpStepParam (half * kNumArpSteps / 2, 0), kNumArpSteps / 2 * kStepStride, { 346 + half * 288, 49 }, half == 0 ? "Steps 1-8" : "Steps 9-16");
         showTimeControl();
@@ -564,6 +571,22 @@ void FxPanel::showPage (int page)
     {
         tabs[(size_t) i]->setSelected (i == page);
         pages[(size_t) i]->setVisible (i == page);
+    }
+}
+
+juce::Component& FxPanel::getTab (int page) { return *tabs[(size_t) page]; }
+
+void FxPanel::showModulated (int page, bool isModulated) { tabs[(size_t) page]->setModulated (isModulated); }
+
+ModDest FxPanel::getDestination (int page)
+{
+    switch (page)
+    {
+        case Distort: return ModDest::DistAmount;
+        case Phase:   return ModDest::PhaserFreq;
+        case Room:    return ModDest::ReverbMix;
+        case Echo:    return ModDest::DelayMix;
+        default:      return ModDest::None;
     }
 }
 

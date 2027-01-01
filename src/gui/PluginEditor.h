@@ -8,6 +8,7 @@
 
 #include "FxPanel.h"
 #include "HeaderBar.h"
+#include "ModulationLayer.h"
 #include "PresetBrowser.h"
 #include "character/MigueloStage.h"
 
@@ -84,6 +85,7 @@ private:
     void touched (const ParamControl&, bool editing);
     void selectPart (int);
     void setBrowserOpen (bool);
+    void stepPreset (int direction);
     void showPanels();
     void showMenu();
     void restoreMidiMap();
@@ -110,14 +112,16 @@ private:
     MixerPanel mixer;
     PerformancePanel performance;
     PresetBrowser browser;
+    ModulationLayer modulation;
     AboutBox about;
     juce::TooltipWindow tooltips { &content, 800 };
 
     SoundAnalyser analyser;
-    std::array<float, (size_t) kNumParams> values {};
+    ParamValues values {};
     juce::Image peel; // the background at the current pixel size
     double lastFrame = 0.0;
     juce::ScopedMessageBox box; // goes away with the window
+    ParamWatcher linkWatcher;
     int selectedPart = 0;
     struct { int width = 0, height = 0; float wait = 0.0f, tellAfter = 0.0f; } wish; // another size within the waiting time means that the host refuses
     struct { int width = 0, height = 0; float after = 0.0f; } retry; // ask the host for this size after so many seconds

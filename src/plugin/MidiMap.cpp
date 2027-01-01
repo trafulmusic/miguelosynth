@@ -9,22 +9,9 @@ namespace miguelo
 {
 namespace
 {
-struct Twins { int free, synced, sync; bool opposed; };
-
-/** Arpeggiator: controllers go from slow to fast, as in the list of note lengths, though the time in milliseconds grows. */
-constexpr Twins kTwins[]
-{
-    { lfoParam (0, LfoRate), lfoParam (0, LfoDivision), lfoParam (0, LfoSync), false },
-    { lfoParam (1, LfoRate), lfoParam (1, LfoDivision), lfoParam (1, LfoSync), false },
-    { phaserParam (PhsRate), phaserParam (PhsDivision), phaserParam (PhsSync), false },
-    { delayParam (DlyMsL),   delayParam (DlyDivL),      delayParam (DlySync),  false },
-    { delayParam (DlyMsR),   delayParam (DlyDivR),      delayParam (DlySync),  false },
-    { arpParam (ArpTimeMs),  arpParam (ArpDivision),    arpParam (ArpSync),    true }
-};
-
 int representative (int param)
 {
-    for (const auto& t : kTwins)
+    for (const auto& t : kSyncedTimes)
         if (param == t.synced) return t.free;
     return param;
 }
@@ -38,25 +25,39 @@ std::array<int, 128> factoryAssignment()
     return found;
 }
 
+constexpr int kParamUnit = 1 << 7, kNumberUnit = 1 << 16; // of a move: see MidiMap::getPendingMoves()
+static_assert ((kNumParams + 1) * kParamUnit <= kNumberUnit);
+
+/** The parameter that a move is for in any case, -1 = that depends on the Sync switch. */
+int certainParam (int move) { return move % kNumberUnit / kParamUnit - 1; }
+
 struct Target { int param = -1; float position = 0.0f; };
 
-/** What a controller at a position from 0 to 127 means while the Sync switches are as they are. */
+/** What a move of a controller means while the Sync switches are as they are. */
 template <typename IsOn>
-Target findTarget (const MidiAssignment& assignment, int cc, int value, const IsOn& isOn)
+Target findTarget (const MidiAssignment& assignment, int cc, int move, const IsOn& isOn)
 {
-    Target target { assignment.getParam (cc), (float) value / 127.0f };
+    const int certain = certainParam (move);
+    Target target { certain >= 0 ? representative (certain) : assignment.getParam (cc), (float) (move % kParamUnit) / 127.0f };
     if (target.param < 0) return target;
 
     const auto& info = paramInfo (target.param);
     if (cc == info.defaultCC) target.position = info.controllerStart + (1.0f - info.controllerStart) * target.position;
-    for (const auto& t : kTwins)
+    for (const auto& t : kSyncedTimes)
         if (target.param == t.free)
         {
-            if (isOn (t.sync)) target.param = t.synced;
-            else if (t.opposed) target.position = 1.0f - target.position;
+            if (certain >= 0 ? certain == t.synced : isOn (t.sync)) target.param = t.synced;
+            // Controllers go from slow to fast, as in the list of note lengths, though this time in milliseconds grows
+            else if (t.free == arpParam (ArpTimeMs)) target.position = 1.0f - target.position;
             break;
         }
     return target;
+}
+
+/** The Sync switches as host and window see them. */
+auto switchesOf (const MidiMap::Parameters& params)
+{
+    return [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; };
 }
 
 juce::File assignmentFile()
@@ -66,7 +67,11 @@ juce::File assignmentFile()
 } // namespace
 
 //==============================================================================
-MidiAssignment::MidiAssignment() { load(); }
+MidiAssignment::MidiAssignment()
+{
+    use (factoryAssignment());
+    load();
+}
 
 int MidiAssignment::getCc (int param) const
 {
@@ -99,15 +104,20 @@ void MidiAssignment::clear (int param)
 
 void MidiAssignment::reset()
 {
+    isKnown = true; // or does not matter any more
     isUnsaved = ! assignmentFile().deleteFile(); // no file = factory assignment
+    root = juce::var();
     use (factoryAssignment());
 }
 
 void MidiAssignment::load()
 {
     if (isUnsaved) return; // the file is older than what counts here
+    juce::var json;
+    if (readJsonFile (assignmentFile(), json).failed()) return; // what counts here goes on
+    isKnown = true;
+    root = json;
     auto found = factoryAssignment();
-    const auto json = juce::JSON::parse (assignmentFile());
     if (const auto* map = json.getProperty ("cc", {}).getDynamicObject())
     {
         found.fill (-1);
@@ -128,15 +138,19 @@ void MidiAssignment::use (const std::array<int, 128>& found)
 
 void MidiAssignment::save()
 {
+    if (! isKnown) return; // the user's assignments are in there, out of reach. This one counts until they can be read
     auto map = std::make_unique<juce::DynamicObject>();
+    if (const auto* before = root.getProperty ("cc", {}).getDynamicObject()) // what this version does not know stays, unless its controller is taken
+        for (const auto& entry : before->getProperties())
+            if (findParam (entry.value.toString().toStdString()) < 0) map->setProperty (entry.name, entry.value);
     for (int cc = 0; cc < 128; ++cc)
         if (const int param = getParam (cc); param >= 0)
             map->setProperty (juce::String (cc), juce::String (paramInfo (param).id));
 
-    auto root = std::make_unique<juce::DynamicObject>();
-    root->setProperty ("format", "miguelo-midi-map");
-    root->setProperty ("cc", juce::var (map.release()));
-    isUnsaved = writeTextFile (assignmentFile(), juce::JSON::toString (juce::var (root.release()))).failed(); // then it counts until the host is closed
+    if (root.getDynamicObject() == nullptr) root = new juce::DynamicObject();
+    root.getDynamicObject()->setProperty ("format", "miguelo-midi-map");
+    root.getDynamicObject()->setProperty ("cc", juce::var (map.release()));
+    isUnsaved = writeTextFile (assignmentFile(), juce::JSON::toString (root)).failed(); // then it counts until the host is closed
 }
 
 //==============================================================================
@@ -146,9 +160,9 @@ MidiMap::MidiMap()
     assignment->load(); // another process may have changed it since the first instance
 }
 
-int MidiMap::handleController (int cc, int value, float* values) noexcept
+int MidiMap::handleController (int cc, int value, float* values, bool isSoundThere) noexcept
 {
-    if (cc < 0 || cc > 127) return -1;
+    if (cc < 0 || cc > 127 || value < 0 || value > 127) return -1;
     if (learning.load (std::memory_order_acquire))
     {
         learnedCc.store (cc, std::memory_order_release);
@@ -157,9 +171,9 @@ int MidiMap::handleController (int cc, int value, float* values) noexcept
 
     const auto target = findTarget (*assignment, cc, value, [values] (int sync) { return values[sync] >= 0.5f; });
     if (target.param < 0) return -1;
-    values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
-    moveNumber = (moveNumber + 128) & 0x3fffffff;
-    pending[(size_t) cc].store (moveNumber | juce::jlimit (0, 127, value), std::memory_order_release);
+    values[target.param] = hostToValue (paramInfo (target.param), target.position);
+    moveNumber = (moveNumber + 1) % (0x40000000 / kNumberUnit);
+    pending[(size_t) cc].store (moveNumber * kNumberUnit + (isSoundThere ? target.param + 1 : 0) * kParamUnit + value, std::memory_order_release);
     return target.param;
 }
 
@@ -170,17 +184,35 @@ MidiMap::Moves MidiMap::getPendingMoves() const noexcept
     return moves;
 }
 
-void MidiMap::apply (const Moves& moves, float* values) const noexcept
+std::bitset<(size_t) kNumParams> MidiMap::apply (const Moves& moves, float* values) const noexcept
 {
+    std::bitset<(size_t) kNumParams> moved;
     for (int cc = 0; cc < 128; ++cc)
         if (const int move = moves[(size_t) cc]; move >= 0)
-            if (const auto target = findTarget (*assignment, cc, move & 127, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
-                values[target.param] = normalisedToValue (paramInfo (target.param), target.position);
+            if (const auto target = findTarget (*assignment, cc, move, [values] (int sync) { return values[sync] >= 0.5f; }); target.param >= 0)
+            {
+                values[target.param] = hostToValue (paramInfo (target.param), target.position);
+                moved.set ((size_t) target.param);
+            }
+    return moved;
 }
 
 void MidiMap::forgetPendingMoves() noexcept
 {
     for (auto& p : pending) p.store (-1, std::memory_order_release);
+}
+
+void MidiMap::forgetPendingMoves (const ParamLocks& locks) noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (const int param = assignment->getParam (cc); param < 0 || ! locks.isLocked (param)) pending[(size_t) cc].store (-1, std::memory_order_release);
+}
+
+void MidiMap::forgetPendingMoves (int param, const Parameters& params) noexcept
+{
+    for (int cc = 0; cc < 128; ++cc)
+        if (const int move = pending[(size_t) cc].load (std::memory_order_acquire); move >= 0)
+            if (findTarget (*assignment, cc, move, switchesOf (params)).param == param) pending[(size_t) cc].store (-1, std::memory_order_release);
 }
 
 void MidiMap::startLearning()
@@ -202,7 +234,7 @@ void MidiMap::controlTouched (int paramIndex)
         learnParam = paramIndex;
 }
 
-void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::RangedAudioParameter*, (size_t) kNumParams>& params)
+void MidiMap::flushToParameters (const Moves& moves, const Parameters& params)
 {
     if (isLearning())
     {
@@ -220,9 +252,9 @@ void MidiMap::flushToParameters (const Moves& moves, const std::array<juce::Rang
     for (int cc = 0; cc < 128; ++cc)
     {
         int move = moves[(size_t) cc];
-        if (move < 0) continue;
+        if (move < 0 || pending[(size_t) cc].load (std::memory_order_acquire) < 0) continue; // the second one: forgotten since then
 
-        const auto target = findTarget (*assignment, cc, move & 127, [&params] (int sync) { return params[(size_t) sync]->getValue() >= 0.5f; });
+        const auto target = findTarget (*assignment, cc, move, switchesOf (params));
         if (target.param >= 0)
             if (auto* p = params[(size_t) target.param]; std::fabs (p->getValue() - target.position) > 1.0e-4f)
             {

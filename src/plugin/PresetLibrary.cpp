@@ -102,6 +102,7 @@ juce::Result readSylenthFile (const juce::File& file, PresetList& dest, bool& is
         if (category == "User") category = sylenth::guessCategory (title.toStdString());
         p.category = category;
         p.comment = "Imported from " + withWholeLetters (file.getFileName());
+        if (content.isNewer) p.comment << ", made with a newer version: something may be missing";
         sylenth::toParameters (patch, p.values.data());
 
         if (PresetLibrary::usesModWheel (p.values)) p.modWheel = patch.raw[sylenth::ModWheel];
@@ -277,7 +278,7 @@ bool PresetLibrary::canImport (const juce::String& path)
 
 juce::Result PresetLibrary::readFile (const juce::File& file, PresetList& dest, bool& isBank)
 {
-    if (! file.existsAsFile()) return juce::Result::fail ("There is no file " + file.getFullPathName());
+    if (! file.existsAsFile()) return juce::Result::fail ("There is no file " + file.getFileName());
     if (file.getSize() > kMaxFileSize) return juce::Result::fail (file.getFileName() + " is too big for a preset file.");
     if (file.hasFileExtension ("fxp;fxb")) return readSylenthFile (file, dest, isBank);
 
@@ -378,7 +379,7 @@ void PresetLibrary::rescan()
     }
     changed = changed || found.size() != cache.size();
     cache = std::move (found);
-    if (! changed) return;
+    if (! changed) { publish(); return; }
 
     // Single presets by category and name, within their folder; what comes in a bank file keeps its order
     PresetList own, banked;
@@ -397,8 +398,27 @@ void PresetLibrary::rescan()
     all->insert (all->end(), std::make_move_iterator (own.begin()), std::make_move_iterator (own.end()));
     all->insert (all->end(), std::make_move_iterator (banked.begin()), std::make_move_iterator (banked.end()));
     setNumbers (*all);
-    list = std::move (all);
+    publish (std::move (all));
+}
+
+void PresetLibrary::publish (std::shared_ptr<PresetList> latest)
+{
+    const auto stars = favourites.find (latest != nullptr ? *latest : *list);
+    if (latest == nullptr)
+    {
+        if (std::equal (stars.begin(), stars.end(), list->begin(), [] (bool star, const PresetInfo& p) { return star == p.isFavourite; })) return;
+        latest = std::make_shared<PresetList> (*list); // others are reading the old one
+    }
+    for (size_t i = 0; i < stars.size(); ++i) (*latest)[i].isFavourite = stars[i];
+    list = std::move (latest);
     sendChangeMessage();
+}
+
+juce::Result PresetLibrary::setFavourite (const PresetInfo& preset, bool isFavourite)
+{
+    const auto result = favourites.set (*getPresets(), preset, isFavourite);
+    publish();
+    return result;
 }
 
 //==============================================================================
@@ -407,7 +427,16 @@ namespace
 juce::Result discard (const juce::File& file)
 {
     const bool isTest = juce::File::isAbsolutePath (juce::SystemStats::getEnvironmentVariable ("MIGUELO_USER_DIR", {})); // nobody wants to find those files in the Trash
-    return (! isTest && file.moveToTrash()) || file.deleteFile() ? juce::Result::ok() : juce::Result::fail ("Could not delete " + file.getFullPathName());
+    return (! isTest && file.moveToTrash()) || file.deleteFile() ? juce::Result::ok() : juce::Result::fail ("Could not delete " + file.getFileName());
+}
+
+/** What a bank file holds, with the names that the list shows. */
+std::vector<Favourites::Sound> soundsIn (const juce::Array<juce::var>& items)
+{
+    std::vector<Favourites::Sound> sounds;
+    for (const auto& item : items)
+        if (PresetInfo p; PresetLibrary::fromJson (item, p)) sounds.push_back ({ p.name, item });
+    return sounds;
 }
 
 }
@@ -424,8 +453,10 @@ juce::Result PresetLibrary::editBank (const PresetInfo& preset, const std::funct
     auto result = juce::Result::fail ("The bank has changed. Please try again.");
     if (found >= 0)
     {
+        const auto before = soundsIn (*items);
         edit (*items, found);
         result = items->isEmpty() ? discard (preset.file) : writeTextFile (preset.file, toText (json));
+        if (result.wasOk()) favourites.follow (preset.file, before, preset.file, soundsIn (*items));
     }
     readAgain (preset.file);
     rescan();
@@ -495,6 +526,8 @@ juce::Result PresetLibrary::rename (PresetInfo& preset, const juce::String& name
     if (preset.isFactory) return juce::Result::fail ("Factory presets keep their names.");
     if (name.trim().isEmpty()) return juce::Result::fail ("The preset needs a name.");
     if (name == preset.name) return juce::Result::ok();
+    if (preset.isFavourite) // or it would lose its star
+        if (const auto r = favourites.check(); r.failed()) return r;
 
     auto result = juce::Result::ok();
     if (preset.isInBankFile) // where the names need not differ
@@ -508,8 +541,9 @@ juce::Result PresetLibrary::rename (PresetInfo& preset, const juce::String& name
             if (! p.isFactory && p.bank == preset.bank && p.name == name) return juce::Result::fail ("A preset called \"" + name + "\" already exists.");
 
         const auto json = juce::JSON::parse (preset.file);
-        if (json.getDynamicObject() == nullptr) return juce::Result::fail ("Could not read " + preset.file.getFullPathName());
+        if (json.getDynamicObject() == nullptr) return juce::Result::fail ("Could not read " + preset.file.getFileName());
         json.getDynamicObject()->setProperty ("name", name);
+        const auto before = preset.file;
         result = writeTextFile (preset.file, toText (json));
         readAgain (preset.file);
         if (auto file = preset.file.getSiblingFile (fileNameFor (name) + kPresetExtension); result.wasOk() && file != preset.file)
@@ -517,6 +551,7 @@ juce::Result PresetLibrary::rename (PresetInfo& preset, const juce::String& name
             file = file.getNonexistentSibling();
             if (preset.file.moveFileTo (file)) preset.file = file;
         }
+        if (result.wasOk()) favourites.follow (before, { { preset.name, json } }, preset.file, { { name, json } });
         rescan();
     }
     if (result.wasOk()) preset.name = name;
@@ -535,6 +570,7 @@ juce::Result PresetLibrary::removeBank (const juce::String& bank)
     {
         const juce::File file (path);
         if (const auto r = discard (file); r.failed()) result = r;
+        else favourites.forget (file);
         if (const auto folder = file.getParentDirectory(); folder != getUserFolder() && folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles) == 0)
         {
             folder.getChildFile (".DS_Store").deleteFile(); // the Finder leaves one in every folder that it has shown
@@ -551,6 +587,7 @@ juce::Result PresetLibrary::remove (const PresetInfo& preset)
     if (preset.isInBankFile) return editBank (preset, [] (juce::Array<juce::var>& sounds, int index) { sounds.remove (index); });
 
     const auto result = discard (preset.file);
+    if (result.wasOk()) favourites.forget (preset.file);
     rescan();
     return result;
 }

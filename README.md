@@ -5,11 +5,14 @@ standalone app, and it opens Sylenth1 presets. Created by [Traful](https://trafu
 
 ![The window of Miguelo Synth](docs/imagenes/miguelo-synth.png)
 
-- **Two parts, four oscillators**, each with up to 8 unison voices: 512 voices with 16 notes, without audible aliasing.
+- **Two parts, four oscillators**, each with up to 8 unison voices: 512 voices with 16 notes, without audible aliasing. The width
+  of the pulse waves can be modulated.
 - **Two ladder filters** without delay in their feedback, which saturate like analogue ones and oscillate on their own.
-- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources.
-- **Arpeggiator and sequencer** with 16 steps of velocity, transposition and hold.
+- **Two amplitude envelopes, two modulation envelopes, two LFOs** and a matrix with four more sources. Drag an LFO or an
+  envelope onto a knob to connect the two, and see how far the knob moves.
+- **Arpeggiator and sequencer** with swing and 16 steps of velocity, transposition and hold.
 - **Seven effects**: distortion, phaser, chorus/flanger, equalizer, reverb, delay and compressor.
+- **Favourites**, and locks that keep what you like while you try other presets.
 - **Sylenth1 presets** (`.fxp` and `.fxb`): drag them onto the window, and they are translated into Miguelo's own.
 - **Miguelo**, who sings, dances, gets dizzy, takes fright or falls asleep, depending on what he hears.
 
@@ -76,10 +79,10 @@ ctest --test-dir build -C Release --output-on-failure
 | --- | --- |
 | `src/engine` | The sound engine, in C++20 without dependencies. `Params.cpp` is the only list of parameters: those of the plug-in, the presets and the MIDI controls all come from it |
 | `src/import` | Reads Sylenth1 presets and translates them into our parameters |
-| `src/plugin` | The JUCE plug-in: state, presets, MIDI |
+| `src/plugin` | The JUCE plug-in: state, presets, MIDI, automation |
 | `src/gui` | The window. Miguelo lives in `src/gui/character`: `SoundFeatures` listens, `MoodEngine` decides and `MigueloPainter` draws |
 | `presets/factory` | The factory presets |
-| `tests` | Tests of the engine (`tests/*.cpp`), the plug-in (`tests/plugin`) and the Audio Unit (`tests/mac`) |
+| `tests` | Tests of the engine (`tests/*.cpp`), the plug-in (`tests/plugin`), its VST3 and CLAP on Linux (`tests/host`) and the Audio Unit (`tests/mac`) |
 | `tools` | `miguelo_render` plays, measures and films presets without opening a music program; `miguelo_shot` and `miguelo_face` take pictures |
 
 ## Licences and trademarks

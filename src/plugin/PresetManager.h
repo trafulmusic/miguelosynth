@@ -2,6 +2,7 @@
 // Miguelo Synth — the current preset of one plugin instance: loading, comparing, saving, session state.
 #pragma once
 
+#include "ParamLocks.h"
 #include "PresetLibrary.h"
 
 namespace miguelo
@@ -17,8 +18,10 @@ class PresetManager : public juce::ChangeBroadcaster,
 public:
     using Values = std::array<float, (size_t) kNumParams>;
 
-    /** The two functions read and move the synth's modulation wheel, 0 to 1. */
-    PresetManager (juce::AudioProcessorValueTreeState&, juce::UndoManager&, std::function<float()> readModWheel, std::function<void (float)> moveModWheel);
+    /** The first two functions read and move the synth's modulation wheel, 0 to 1. The last one says whether a parameter stays where it is
+        while a program is loaded, as the host has moved it since. */
+    PresetManager (juce::AudioProcessorValueTreeState&, juce::UndoManager&, std::function<float()> readModWheel, std::function<void (float)> moveModWheel,
+                   std::function<bool (int param)> hasMovedSince);
     ~PresetManager() override;
 
     //==== Browsing. The list is only read from disk when somebody asks for it.
@@ -30,13 +33,15 @@ public:
     bool isModified() const                          { return modified; }
 
     /** Refreshes the modified flag after parameter changes. Called by the processor's timer:
-        automation arrives on the audio thread, which must not post messages itself. */
+        automation arrives on the audio thread, which must not post messages itself. What is locked does not
+        count: another preset would not change it either. */
     void update();
 
     void load (int index);
     void loadNext();
     void loadPrevious();
     void rescanUserFolder();
+    void rescanFavourites();
 
     //==== Programs, as MIDI and hosts call them: the presets in the bank of the current one. Banks with more than
     //==== 128 presets have several pages, and the current preset is always on the current page.
@@ -47,8 +52,8 @@ public:
     juce::StringArray getProgramNames() const;       // of this page
     int getNamesVersion() const noexcept             { return namesVersion.load(); } // grows when they may be others
     void loadProgram (int program);
-    /** For exports, which cannot wait for the message thread. False if there is no such program. */
-    bool getProgramValues (int program, Values&, std::optional<float>& modWheel) const;
+    /** For exports, which cannot wait for the message thread. False if there is no such program, and nothing if nobody has read its bank yet. */
+    std::optional<bool> getProgramValues (int program, Values&, std::optional<float>& modWheel) const;
     /** The current preset has moved the wheel, and does not leave it there for the next one. */
     bool hasMovedWheel() const noexcept              { return wheelMoved.load(); }
     /** The factory's presets are there without reading anything from disk. */
@@ -75,10 +80,18 @@ public:
     juce::Result paste (PresetInfo sound, int index, bool replace);
     juce::Result renamePreset (int index, const juce::String& name);
     juce::Result deletePreset (int index);
+    juce::Result setFavourite (int index, bool isFavourite); // for all instances
     juce::Result deleteBank (const juce::String& name);
     /** Any file the library can import. A single preset is also loaded. */
     juce::Result importFile (const juce::File&, PresetLibrary::Imported&, bool moreToCome = false);
     juce::Result exportPreset (const juce::File&) const;
+
+    //==== Locked parameters keep their value whatever sound comes: presets, programs, Init, Revert, Randomise, paste. Undo and A/B
+    //==== bring back exactly what was there.
+    const ParamLocks& getLocks() const noexcept      { return locks; }
+    void setLocked (const std::vector<int>& params, bool shouldBeLocked);
+    std::function<void()> onLocksChanged;            // not when a session brings its own
+    bool doLocksChangeSound() const;                 // something that is locked is not as in the current preset
 
     //==== A/B compare
     void toggleAB();
@@ -103,6 +116,7 @@ private:
     void setParameters (const Values&);
     void loadFile (const juce::File&);
     Values captureCurrent() const;
+    std::vector<std::pair<int, float>> getLockedValues() const;
     void placeWheel (const PresetInfo&);
 
     /** One of the two sounds of A/B: what was loaded there, and what became of it. */
@@ -114,6 +128,7 @@ private:
     juce::UndoManager& undoManager;
     const std::function<float()> readWheel;
     const std::function<void (float)> moveWheel;
+    const std::function<bool (int)> isNewer;
     const juce::SharedResourcePointer<PresetLibrary> library;
 
     mutable std::shared_ptr<const PresetList> list;  // this instance's view, null until needed
@@ -127,8 +142,9 @@ private:
     bool listed = false;                             // ... from the list
     Place place;
     std::atomic<int> loadCount { 0 }, namesVersion { 0 };
+    ParamLocks locks;
     Side other;                                      // the one that A/B switches to
-    bool showingB = false, modified = false;
+    bool showingB = false, modified = false, leavesLocked = false;
     std::atomic<juce::Thread::ThreadID> applying { nullptr };
     std::atomic<bool> parametersTouched { false }, wheelMoved { false };
     juce::CriticalSection lock;

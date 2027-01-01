@@ -5,6 +5,7 @@
 
 #include <MigueloAssets.h>
 
+#include <algorithm>
 #include <set>
 
 using namespace miguelo;
@@ -56,6 +57,38 @@ TEST_CASE ("factory: the bank is complete, and the plugin understands all of it"
                 CHECK (understood);
             }
         }
+    }
+}
+
+TEST_CASE ("factory: the sounds of version 1.0 are still there, under their names")
+{
+    // The favourites of the users know them by these. Another category or another place in the list is no problem
+    const char* const names[] {
+        "Banana Sub", "Peel Street", "Slippery Reese", "Monkey Wobble", "Acid Banana", "Square Peel", "Rubber Bunch", "Potassium Punch", "Overripe", "Jungle Donk",
+        "Plantain Deep", "Eight-O-Banana", "Offbeat Orchard", "Rolling Bunch", "Basement Ape", "Velvet Skin", "Neon Peel", "Big Ladder", "Crushed Smoothie",
+        "Talking Ape", "Future Fruit", "Fretless Fruit",
+        "Going Bananas", "Trance Peel", "Solo Ape", "Hard Peel", "Chip Banana", "West Coast Whine", "Festival Bunch", "Hoover Monkey", "Square Dance", "Fifth Avenue",
+        "Sliced Fruit", "Whistling Monkey", "Coconut Flute", "Electro Skin", "Dutch Bunch", "Dream Smoothie", "Brass Banana", "Laser Peel", "Distorted Primate",
+        "Faded Sticker",
+        "Ripe Pluck", "Juicy Drop", "Marimba Split", "Glass Peel", "Kalimba Coast", "Muted Monkey", "Progressive Peel", "Harp Bunch", "Gate Crasher", "Koto Coco",
+        "Tiny Bananas", "Pizzicanana", "Deep Fruit", "Steel Drum Sunday", "Candy Skin", "Slip Echo",
+        "Banana Clouds", "Golden Hour", "Slow Ripening", "Choir of Apes", "Frozen Smoothie", "Dark Side of the Peel", "String Bunch", "Jungle Mist", "Sunday Pump",
+        "Stereo Hammock", "Analog Orchard", "Monsoon", "Breakdown Bunch", "Lullaby Skin", "Phased Plantation", "Butterfly Garden", "Fifth Grove", "Night Fruit",
+        "Electric Banana", "Peelano", "Organ Grinder", "Church of Banana", "Clav Skin", "Whirly Ape", "Bell Bunch", "Baby Bananas", "Music Box Fruit", "Vibraphone Bay",
+        "Harpsi Peel", "Lo-Fi Peel", "Accordion Tropical", "Bread and Butter Banana",
+        "Banana Split Arp", "Trance Gate Peel", "Conga Line", "Acid Jungle", "Eighties Escalator", "Ping Pong Plantain", "Rolling Vines", "Monkey Bars", "Berlin Banana",
+        "Disco Skin", "Falling Fruit", "Chip Party", "Staccato Bunch", "Ambient Drip",
+        "Minor Banana", "Major Peel", "Deep Seven", "Rave Bunch", "Dub Banana", "Hammock Sus", "Ninth Fruit", "Power Peel", "Detroit Skin", "Smoothie Chords",
+        "Rocket Banana", "Slip and Fall", "Monkey Siren", "Peel Impact", "Jungle Night", "Laser Fruit", "Rain on Leaves", "UFO Landing",
+        "Banana Kick", "Peel Snare", "Clap Monkey", "Crunchy Hat", "Coconut Tom", "Cowbell Fiesta"
+    };
+    CHECK (std::size (names) == 128);
+    const auto& sounds = PresetLibrary::getFactoryPresets();
+    for (const char* name : names)
+    {
+        const auto count = std::count_if (sounds.begin(), sounds.end(), [&] (const PresetInfo& p) { return p.name == name; });
+        if (count != 1) INFO ("%d x %s", (int) count, name);
+        CHECK (count == 1);
     }
 }
 

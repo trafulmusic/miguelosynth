@@ -2,6 +2,8 @@
 
 #include "PresetBrowser.h"
 
+#include <set>
+
 namespace miguelo
 {
 namespace
@@ -123,6 +125,7 @@ public:
         category.setSelectedItemIndex (index >= 0 ? index : PresetLibrary::getCategories().size() - 1);
         replace.setVisible (false);
         message.clear();
+        note = presets.doLocksChangeSound() ? "Locked controls are saved as they sound now" : juce::String();
         setVisible (true);
         toFront (true);
         name.grabKeyboardFocus();
@@ -134,7 +137,7 @@ public:
         g.fillAll (juce::Colours::black.withAlpha (0.45f));
         drawPanel (g, box().toFloat());
         drawTitlePill (g, "SAVE PRESET", box().getTopLeft().toFloat() + juce::Point<float> (16.0f, 14.0f), colours::banana, 22.0f);
-        drawLabel (g, message, box().removeFromBottom (78).removeFromTop (22).toFloat(), FontWeight::Medium, 14.0f, colours::partB);
+        drawLabel (g, message.isEmpty() ? note : message, box().removeFromBottom (78).removeFromTop (22).toFloat(), FontWeight::Medium, 14.0f, message.isEmpty() ? colours::creamDim : colours::partB);
     }
 
     void resized() override
@@ -178,6 +181,7 @@ private:
         if (result.wasOk())
         {
             setVisible (false);
+            browser.leaveFavourites();
             browser.report (result, name.getText().trim() + " saved");
             return;
         }
@@ -188,10 +192,75 @@ private:
 
     PresetBrowser& browser;
     juce::TextEditor name, author, comment;
-    juce::ComboBox category, where;
+    Selector category, where;
     juce::StringArray places;       // the banks in `where`, empty = the single ones
     TinyButton ok { "Save" }, cancel { "Cancel" }, replace { "Replace" };
-    juce::String message;
+    juce::String message, note;
+};
+
+//==============================================================================
+/** At the left end of a row. The rest of the row belongs to the list. */
+class PresetBrowser::Star : public juce::Component
+{
+public:
+    explicit Star (PresetBrowser& b) : browser (b), button (b.list)
+    {
+        setInterceptsMouseClicks (false, true);
+        addAndMakeVisible (button);
+        button.onClick = [this]
+        {
+            if (browser.list.getViewport()->isCurrentlyScrollingOnDrag()) return; // the star has only followed the finger
+            browser.setFavourite (browser.context.processor.getPresets().find (preset), ! preset.isFavourite);
+        };
+        button.onRightClick = [this] { browser.showRowMenu (browser.context.processor.getPresets().find (preset)); };
+    }
+
+    void show (const PresetInfo& p, bool isSelected)
+    {
+        // The list may change between press and release: a click elsewhere accepts the name that is being typed. It still means the preset that was here.
+        // Only the mouse knows: a button does not look pressed while the mouse is off it, but does for a moment after a screen reader has pressed it
+        if (! button.isMouseButtonDown()) preset = p;
+        button.isOnBanana = isSelected;
+        button.setToggleState (p.isFavourite, juce::dontSendNotification);
+        button.setTitle ("Favourite: " + p.name);
+        button.setTooltip (p.isFavourite ? "Remove from favourites" : "Add to favourites");
+        button.repaint();
+    }
+
+    void resized() override { button.setBounds (getLocalBounds().removeFromLeft (kStarWidth)); }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return createIgnoredAccessibilityHandler (*this); }
+
+    PresetInfo preset; // what a click means
+
+private:
+    struct Button : TinyButton
+    {
+        explicit Button (juce::ListBox& l) : TinyButton ("Favourite"), list (l) { setToggleable (true); } // else screen readers do not say whether it is one
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const SafePointer<Button> self (this);
+            TinyButton::mouseUp (e); // the click, which may take the row away
+            if (self != nullptr) list.updateContent(); // from now on it means the preset that is here
+        }
+
+        void paintButton (juce::Graphics& g, bool isOver, bool isDown) override
+        {
+            juce::Path star;
+            star.addStar (getLocalBounds().toFloat().getCentre().translated (1.5f, 0.5f), 5, 3.4f, 7.5f);
+            const auto colour = isOnBanana ? colours::ink : colours::banana;
+            g.setColour (isDown ? colour.withAlpha (0.6f) : colour);
+            if (getToggleState()) g.fillPath (star);
+            else if (! isOver)    g.setColour (isOnBanana ? colours::ink.withAlpha (0.45f) : colours::inkLine); // fingers do not hover, so it is always there
+            g.strokePath (star, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+        }
+
+        juce::ListBox& list;
+        bool isOnBanana = false;
+    };
+
+    PresetBrowser& browser;
+    Button button;
 };
 
 //==============================================================================
@@ -199,6 +268,7 @@ bool PresetBrowser::Bank::contains (const PresetInfo& p) const
 {
     switch (kind)
     {
+        case Favourites: return p.isFavourite;
         case Factory: return p.isFactory;
         case Own:     return ! p.isFactory && p.bank.isEmpty();
         case Named:   return ! p.isFactory && p.bank == name;
@@ -231,6 +301,7 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     {
         if (const int i = bankSelector.getSelectedItemIndex(); juce::isPositiveAndBelow (i, (int) banks.size())) selectBank (banks[(size_t) i]);
     };
+    bankSelector.onMenuClosed = [this] { if (isShowing() && ! form->isVisible()) list.grabKeyboardFocus(); }; // the arrow keys are for its sounds now
     bankSelector.setTitle ("Bank");
 
     addAndMakeVisible (*categories);
@@ -258,6 +329,20 @@ PresetBrowser::PresetBrowser (GuiContext& c, std::function<void()> onClose)
     setWantsKeyboardFocus (true);
 }
 
+void PresetBrowser::Selector::showPopup()
+{
+    ComboBox::showPopup();
+    juce::ModalComponentManager::getInstance()->attachCallback (getCurrentlyModalComponent(), juce::ModalCallbackFunction::create ([safe = SafePointer<Selector> (this)] (int)
+    {
+        // Next the box itself takes the keyboard, whoever has it
+        juce::MessageManager::callAsync ([safe, field = SafePointer<Component> (dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()))]
+        {
+            if (field != nullptr)                                      field->grabKeyboardFocus();
+            else if (safe != nullptr && safe->onMenuClosed != nullptr) safe->onMenuClosed();
+        });
+    }));
+}
+
 PresetBrowser::~PresetBrowser()
 {
     context.processor.getPresets().removeChangeListener (this);
@@ -273,13 +358,18 @@ void PresetBrowser::refresh()
     if (! isVisible()) return; // reading the list can wait until somebody wants to see it
 
     const auto& presets = context.processor.getPresets();
-    std::vector<Bank> found { { Bank::All, "All banks" }, { Bank::Factory, "Factory" }, { Bank::Own, kOwn } };
+    std::vector<Bank> found { { Bank::All, "All banks" }, { Bank::Favourites, "Favourites" }, { Bank::Factory, "Factory" }, { Bank::Own, kOwn } };
     for (int i = 0; i < presets.getNumPresets(); ++i)
         if (const auto& p = presets.getPreset (i); p.bank.isNotEmpty() && ! (found.back() == Bank { Bank::Named, p.bank })) found.push_back ({ Bank::Named, p.bank });
     if (std::exchange (banks, found) != found)
     {
         bankSelector.clear (juce::dontSendNotification);
-        for (const auto& b : banks) bankSelector.addItem (b.name, bankSelector.getNumItems() + 1);
+        for (const auto& b : banks)
+        {
+            // Nothing stops the user from giving a bank one of the names above it
+            const bool isTaken = b.kind == Bank::Named && std::any_of (banks.begin(), banks.end(), [&b] (const Bank& other) { return other.kind != Bank::Named && other.name.equalsIgnoreCase (b.name); });
+            bankSelector.addItem (isTaken ? b.name + " (bank)" : b.name, bankSelector.getNumItems() + 1);
+        }
     }
     selectBank (bank);
 }
@@ -311,27 +401,45 @@ void PresetBrowser::applyFilter()
     const auto text = search.getText().trim();
     const Filter filter { bank, category, text };
     const bool changed = std::exchange (shown, filter) != filter;
+    if (changed) leaving.clear();
+    std::set<int> staying;
+    for (const auto& p : leaving) staying.insert (presets.find (p));
     visible.clear();
     for (int i = 0; i < presets.getNumPresets(); ++i)
     {
         const auto& p = presets.getPreset (i);
         const bool matches = text.isEmpty() || p.name.containsIgnoreCase (text) || p.category.containsIgnoreCase (text) || p.author.containsIgnoreCase (text) || p.comment.containsIgnoreCase (text);
-        if (matches && bank.contains (p) && (category.isEmpty() || p.category.equalsIgnoreCase (category))) visible.push_back (i);
+        if (matches && (bank.contains (p) || staying.contains (i)) && (category.isEmpty() || p.category.equalsIgnoreCase (category))) visible.push_back (i);
     }
     list.updateContent();
 
-    const auto it = std::find (visible.begin(), visible.end(), presets.getCurrentIndex());
-    const int row = it != visible.end() ? (int) std::distance (visible.begin(), it) : -1;
+    const int current = presets.getCurrentIndex(), row = getCurrentRow();
     const juce::ScopedValueSetter<bool> guard (updatingSelection, true);
-    if (row >= 0) list.selectRow (row);
+    // Who gives stars far away from the current preset, or deletes something there, wants to stay there. Everybody else sees it, with those that follow
+    const std::pair latest (presets.getLoadCount(), presets.getCurrent().name);
+    const bool isAnother = std::exchange (lastCurrent, latest) != latest && row >= 0, staysThere = ! changed && ! isAnother;
+    if (row >= 0) list.selectRow (row, staysThere);
     else          list.deselectAllRows();
-    if (changed) list.scrollToEnsureRowIsOnscreen (std::max (row, 0)); // else it would begin somewhere in the middle
+    if (! staysThere) list.scrollToEnsureRowIsOnscreen (std::max (row, 0)); // a new list would begin somewhere in the middle
 
     revertButton.setEnabled (presets.isModified());
-    deleteButton.setEnabled (canChange (presets.getCurrentIndex()) || bank.kind == Bank::Named);
+    deleteButton.setEnabled (canChange (current) || bank.kind == Bank::Named || (bank.kind == Bank::Favourites && isFavourite (current)));
     placeRenamer();
     list.repaint();
     repaint();
+}
+
+int PresetBrowser::getCurrentRow() const
+{
+    const auto it = std::find (visible.begin(), visible.end(), context.processor.getPresets().getCurrentIndex());
+    return it != visible.end() ? (int) std::distance (visible.begin(), it) : -1;
+}
+
+void PresetBrowser::step (int direction)
+{
+    if (visible.empty()) return;
+    const int count = (int) visible.size(), row = getCurrentRow();
+    context.processor.getPresets().load (visible[(size_t) (direction > 0 ? (row + 1) % count : row <= 0 ? count - 1 : row - 1)]); // as loadNext() and loadPrevious()
 }
 
 void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
@@ -346,7 +454,7 @@ void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int width, int
         g.setColour (colours::banana);
         g.fillRoundedRectangle (r, 6.0f);
     }
-    r = r.reduced (10.0f, 0.0f);
+    r = r.reduced (10.0f, 0.0f).withLeft ((float) kStarWidth);
     const auto dim = selected ? colours::ink.withAlpha (0.75f) : colours::creamDim;
     const auto origin = p.isFactory ? juce::String ("Factory") : p.author.isNotEmpty() ? p.author : p.bank.isNotEmpty() ? p.bank : juce::String ("User");
     drawLabel (g, origin, r.removeFromRight (120.0f), FontWeight::Medium, 12.5f, dim, juce::Justification::centredRight);
@@ -358,7 +466,19 @@ void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int width, int
 
 juce::String PresetBrowser::getNameForRow (int row)
 {
-    return juce::isPositiveAndBelow (row, (int) visible.size()) ? context.processor.getPresets().getPreset (visible[(size_t) row]).name : juce::String();
+    if (! juce::isPositiveAndBelow (row, (int) visible.size())) return {};
+    const auto& p = context.processor.getPresets().getPreset (visible[(size_t) row]);
+    return p.isFavourite ? p.name + ", favourite" : p.name;
+}
+
+juce::Component* PresetBrowser::refreshComponentForRow (int row, bool selected, juce::Component* existing)
+{
+    std::unique_ptr<Star> star (static_cast<Star*> (existing)); // ours to delete, or to give back
+    const auto& presets = context.processor.getPresets();
+    if (! juce::isPositiveAndBelow (row, (int) visible.size()) || visible[(size_t) row] >= presets.getNumPresets()) return nullptr;
+    if (star == nullptr) star = std::make_unique<Star> (*this);
+    star->show (presets.getPreset (visible[(size_t) row]), selected);
+    return star.release();
 }
 
 void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent& e)
@@ -366,7 +486,7 @@ void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent& e)
     if (! juce::isPositiveAndBelow (row, (int) visible.size())) return;
     auto& presets = context.processor.getPresets();
     const int index = visible[(size_t) row];
-    if (e.mods.isPopupMenu()) showRowMenu (row);
+    if (e.mods.isPopupMenu()) showRowMenu (index);
     else if (e.getNumberOfClicks() < 2 || index != presets.getCurrentIndex()) presets.load (index); // one click loads the current one again, too
 }
 
@@ -383,9 +503,18 @@ void PresetBrowser::selectedRowsChanged (int row)
 bool PresetBrowser::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::escapeKey) { close(); return true; }
-    if (key == juce::KeyPress::F2Key) { startRenaming (context.processor.getPresets().getCurrentIndex()); return true; }
+    const int current = context.processor.getPresets().getCurrentIndex();
+    if (key == juce::KeyPress::F2Key) { startRenaming (current); return true; }
+    if (key == juce::KeyPress::F3Key) { toggleFavourite(); return true; }
     if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey) return list.keyPressed (key);
     return false;
+}
+
+void PresetBrowser::deleteKeyPressed (int)
+{
+    const int current = context.processor.getPresets().getCurrentIndex();
+    if (bank.kind == Bank::Favourites) setFavourite (current, false); // it leaves this list, not the disk
+    else                               confirmDeletion (current);
 }
 
 void PresetBrowser::visibilityChanged()
@@ -396,6 +525,8 @@ void PresetBrowser::visibilityChanged()
         form->setVisible (false);
         return;
     }
+    leaving.clear();
+    context.processor.getPresets().rescanFavourites(); // another program may have the same window open
     refresh();
     if (isShowing()) list.grabKeyboardFocus();
 }
@@ -414,10 +545,43 @@ void PresetBrowser::pasteAsCurrent()
     if (! context.processor.getPresets().pasteFromClipboard()) report (juce::Result::fail ("No preset in the clipboard"), {});
 }
 
-/** What one can do with a preset without loading it first. */
-void PresetBrowser::showRowMenu (int row)
+//==============================================================================
+bool PresetBrowser::isFavourite (int index) const { return index >= 0 && context.processor.getPresets().getPreset (index).isFavourite; }
+
+bool PresetBrowser::setFavourite (int index, bool shouldBe)
 {
-    const int index = visible[(size_t) row];
+    if (index < 0) return false;
+    auto& presets = context.processor.getPresets();
+    // The row stays: the next one would slip under the mouse, and one can give the star back
+    if (bank.kind == Bank::Favourites && isFavourite (index)) leaving.push_back (presets.getPreset (index));
+    const auto result = presets.setFavourite (index, shouldBe);
+    if (result.failed()) report (result, {});
+    list.updateContent(); // a screen reader switches the button before it asks
+    return result.wasOk();
+}
+
+/** The one that sounds. Its star may be out of sight, so words say what has become of it. */
+void PresetBrowser::toggleFavourite()
+{
+    const auto& presets = context.processor.getPresets();
+    const int current = presets.getCurrentIndex();
+    if (current < 0) { report (juce::Result::ok(), "Only a saved preset can be a favourite"); return; }
+    const auto name = presets.getPreset (current).name;
+    const bool shouldBe = ! isFavourite (current);
+    if (setFavourite (current, shouldBe)) report (juce::Result::ok(), name + (shouldBe ? " is a favourite now" : " is no longer a favourite"));
+}
+
+/** For a preset that has just come: the favourites do not show it, unless it has taken the place of one. */
+void PresetBrowser::leaveFavourites()
+{
+    if (bank.kind == Bank::Favourites && ! isFavourite (context.processor.getPresets().getCurrentIndex())) bank = banks.front();
+}
+
+//==============================================================================
+/** What one can do with a preset without loading it first. */
+void PresetBrowser::showRowMenu (int index)
+{
+    if (index < 0) return;
     const auto preset = context.processor.getPresets().getPreset (index);
 
     // The list may change while the menu is open
@@ -433,6 +597,8 @@ void PresetBrowser::showRowMenu (int row)
     menu.addSectionHeader (preset.name);
     add (menu, "Load", [] (PresetBrowser&, PresetManager& p, int i) { p.load (i); });
     add (menu, "Copy", [] (PresetBrowser& b, PresetManager& p, int i) { p.copyToClipboard (i); b.report (juce::Result::ok(), p.getPreset (i).name + " copied"); });
+    if (preset.isFavourite) add (menu, "Remove from favourites", [] (PresetBrowser& b, PresetManager&, int i) { b.setFavourite (i, false); });
+    else                    add (menu, "Add to favourites", [] (PresetBrowser& b, PresetManager&, int i) { b.setFavourite (i, true); });
     if (canChange (index))
     {
         const bool isInBankFile = preset.isInBankFile;
@@ -471,7 +637,7 @@ void PresetBrowser::placeRenamer()
     const auto row = std::find (visible.begin(), visible.end(), context.processor.getPresets().find (*renamed));
     if (row == visible.end()) { finishRenaming (true); return; }
     const auto area = list.getRowPosition ((int) std::distance (visible.begin(), row), true) + list.getPosition();
-    renamer.setBounds (area.withTrimmedLeft (kNumberWidth + 6).withTrimmedRight (200));
+    renamer.setBounds (area.withTrimmedLeft (kStarWidth + kNumberWidth - 7).withTrimmedRight (200));
 }
 
 void PresetBrowser::finishRenaming (bool accept)
@@ -481,7 +647,16 @@ void PresetBrowser::finishRenaming (bool accept)
     const auto name = renamer.getText().trim();
     renamer.setVisible (false);
     auto& presets = context.processor.getPresets();
-    if (accept && name.isNotEmpty() && name != preset.name) report (presets.renamePreset (presets.find (preset), name), "Now it is called " + name);
+    if (! accept || name.isEmpty() || name == preset.name) return;
+    const auto result = presets.renamePreset (presets.find (preset), name);
+    report (result, "Now it is called " + name);
+    if (result.failed()) return;
+
+    // The typing may have ended with a click on its own star. That one, and a row that stays without its star, know it by the old name
+    const auto follow = [&] (PresetInfo& p) { if (p.name == preset.name && p.file == preset.file && p.slot == preset.slot) p.name = name; };
+    for (auto& p : leaving) follow (p);
+    for (int row = 0; row < getNumRows(); ++row)
+        if (auto* star = static_cast<Star*> (list.getComponentForRowNumber (row))) follow (star->preset);
 }
 
 //==============================================================================
@@ -530,6 +705,7 @@ void PresetBrowser::importFiles (const juce::StringArray& paths)
             bank = { Bank::Named, presets.getPreset (i).bank };
             break;
         }
+    if (sounds > 0) leaveFavourites();
     refresh();
     if (context.onMessage == nullptr) return;
     if (failure.isNotEmpty()) { context.onMessage (failure); return; }
@@ -582,11 +758,14 @@ void PresetBrowser::exportList()
 void PresetBrowser::showDeleteMenu()
 {
     const int current = context.processor.getPresets().getCurrentIndex();
-    if (bank.kind != Bank::Named) { confirmDeletion (current); return; }
+    if (bank.kind != Bank::Named && bank.kind != Bank::Favourites) { confirmDeletion (current); return; }
 
     juce::PopupMenu menu;
+    if (bank.kind == Bank::Favourites)
+        menu.addItem ("Remove from favourites", isFavourite (current), false, later (this, [] (PresetBrowser& b) { b.setFavourite (b.context.processor.getPresets().getCurrentIndex(), false); }));
     menu.addItem ("Delete this preset...", canChange (current), false, later (this, [] (PresetBrowser& b) { b.confirmDeletion (b.context.processor.getPresets().getCurrentIndex()); }));
-    menu.addItem ("Delete the whole bank \"" + bank.name + "\"...", later (this, [name = bank.name] (PresetBrowser& b) { b.confirmBankDeletion (name); }));
+    if (bank.kind == Bank::Named)
+        menu.addItem ("Delete the whole bank \"" + bank.name + "\"...", later (this, [name = bank.name] (PresetBrowser& b) { b.confirmBankDeletion (name); }));
     menu.setLookAndFeel (&getLookAndFeel());
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (deleteButton).withParentComponent (context.menuParent));
 }
@@ -635,7 +814,12 @@ void PresetBrowser::paint (juce::Graphics& g)
     drawTitlePill (g, "PRESETS", { 16.0f, 13.0f }, colours::banana, 24.0f);
     drawWell (g, list.getBounds().toFloat().expanded (3.0f), 9.0f);
 
-    const auto p = context.processor.getPresets().getCurrent();
+    const auto& presets = context.processor.getPresets();
+    bool hasNone = bank.kind == Bank::Favourites && visible.empty(); // not even one that the search or the category hides
+    for (int i = 0; hasNone && i < presets.getNumPresets(); ++i) hasNone = ! presets.getPreset (i).isFavourite;
+    if (hasNone) drawLabel (g, "Click the star of a sound to find it here", list.getBounds().toFloat(), FontWeight::Medium, 15.5f, colours::creamDim);
+
+    const auto p = presets.getCurrent();
     const auto info = p.name + (p.author.isNotEmpty() ? "  by " + p.author : juce::String()) + (p.comment.isNotEmpty() ? "  -  " + p.comment : juce::String());
     drawLabel (g, info, { 18.0f, (float) getHeight() - 74.0f, (float) getWidth() - 36.0f, 20.0f }, FontWeight::Medium, 14.0f, colours::creamDim, juce::Justification::centredLeft);
 }
