@@ -513,8 +513,9 @@ void MigueloProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         seenFromHost[k] = fromHost[k].load(); // this one moves in playUntil()
     }
     const auto held = midiMap.apply (moves, snapshot.data());
-    for (size_t i = 0; i < movedAt.size(); ++i) // the parameters without times
-        if (const float position = fromHost[i].load(); ! juce::exactlyEqual (std::exchange (seenFromHost[i], position), position)) movedAt[i] = blockFrom;
+    for (size_t i = 0; i < movedAt.size(); ++i) // the parameters without times: the host has moved them, and that can be heard
+        if (const float position = fromHost[i].load(); ! juce::exactlyEqual (std::exchange (seenFromHost[i], position), position)
+                                                       && ! juce::exactlyEqual (snapshot[i], before[i])) movedAt[i] = blockFrom;
     if (isFirst) // nothing is moving yet
     {
         movedAt.fill (std::numeric_limits<int>::min());

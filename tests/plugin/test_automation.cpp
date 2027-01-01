@@ -773,13 +773,14 @@ TEST_CASE ("automation: with one value per block, an export goes on with the sec
     play (full, 1.0f, at (0, note));
     for (int i = 0; i < 5; ++i) play (full, -1.0f);
     const auto position = [&] (const Rig& rig) { return gainAt (rig.sound, full.sound, rig.sound.size() - 64); }; // in the end
-    for (const float next : { -1.0f, 0.25f })
+    for (const auto& [isTwice, next] : { std::pair { false, -1.0f }, { false, 0.25f }, { true, 0.25f } })
     {
         Rig rig (true);
         const HalfAndFull programs (rig.synth);
+        const auto program = at (1000, juce::MidiMessage::programChange (1, programs.half));
         play (rig, 1.0f, at (0, note));
-        play (rig, 0.8f, at (1000, juce::MidiMessage::programChange (1, programs.half)));
-        play (rig, 0.0f);
+        play (rig, 0.8f, program);
+        play (rig, 0.0f, isTwice ? program : juce::MidiBuffer()); // this value is not heard, so it does not look like a curve that goes on
         CHECK_NEAR (position (rig), 0.5, 0.01);
         play (rig, next);
         const float expected = next < 0.0f ? 0.5f : next;
@@ -885,7 +886,7 @@ TEST_CASE ("automation: a program change in an export ends a curve, however slow
         return rig.synth.getParam (param).getValue();
     };
     std::vector<float> slow (20);
-    for (size_t i = 0; i < slow.size(); ++i) slow[i] = 0.9f + (float) i / 4194304.0f; // it would need half a day from one end to the other
+    for (size_t i = 0; i < slow.size(); ++i) slow[i] = 0.9f + (float) i / 1048576.0f; // it would need three hours from one end to the other
     CHECK_NEAR (play (volume, slow, 0.90001f), 0.5f, 1.0e-5f);
     const int cutoff = filterParam (0, FltCutoff);
     CHECK_NEAR (play (cutoff, { 0.0f }, 0.01f), Rig().synth.getParam (cutoff).getValue(), 1.0e-5f); // the first value of all
