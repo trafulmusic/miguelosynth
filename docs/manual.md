@@ -258,7 +258,8 @@ comentario); a la izquierda están las categorías. Las flechas del teclado camb
 - **Export…** guarda el preset en un archivo y **Export list…**, toda la lista visible como un banco.
 - **Random** — un sonido al azar, siempre tocable. **Init** — el punto de partida.
 
-El número de cada preset es su lugar en el banco, y el que usan los cambios de programa MIDI.
+El número de cada preset es su lugar en el banco, y el que usan los cambios de programa MIDI. Los sonidos de fábrica que trae una
+versión nueva van al final, después de los que ya estaban: así, las canciones siguen eligiendo los mismos.
 
 ### Bloquear controles
 

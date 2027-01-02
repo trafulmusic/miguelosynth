@@ -262,7 +262,8 @@ comment); the categories are on the left. The arrow keys change the preset while
 - **Export…** saves the preset to a file, and **Export list…** the whole visible list as a bank.
 - **Random** — a random sound, always playable. **Init** — the starting point.
 
-The number of each preset is its place in the bank, and the one that MIDI program changes use.
+The number of each preset is its place in the bank, and the one that MIDI program changes use. The factory sounds that a new version
+brings come at the end, after those that were there already, so your songs go on choosing the same ones.
 
 ### Locking controls
 

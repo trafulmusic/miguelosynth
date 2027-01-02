@@ -13,7 +13,7 @@ using namespace miguelo;
 TEST_CASE ("factory: the bank is complete, and the plugin understands all of it")
 {
     const auto& sounds = PresetLibrary::getFactoryPresets();
-    CHECK (sounds.size() == 128); // as many as a host can choose with program changes
+    CHECK (sounds.size() == 136);
     REQUIRE (! sounds.empty());
     CHECK (sounds[(size_t) PresetLibrary::getStartPreset()].name == "Going Bananas");
 
@@ -60,36 +60,59 @@ TEST_CASE ("factory: the bank is complete, and the plugin understands all of it"
     }
 }
 
-TEST_CASE ("factory: the sounds of version 1.0 are still there, under their names")
+TEST_CASE ("factory: every sound keeps the name and the number that it had in earlier versions")
 {
-    // The favourites of the users know them by these. Another category or another place in the list is no problem
+    // The favourites of the users know them by these names, and songs choose them by their numbers. New ones only ever come after these
     const char* const names[] {
-        "Banana Sub", "Peel Street", "Slippery Reese", "Monkey Wobble", "Acid Banana", "Square Peel", "Rubber Bunch", "Potassium Punch", "Overripe", "Jungle Donk",
-        "Plantain Deep", "Eight-O-Banana", "Offbeat Orchard", "Rolling Bunch", "Basement Ape", "Velvet Skin", "Neon Peel", "Big Ladder", "Crushed Smoothie",
-        "Talking Ape", "Future Fruit", "Fretless Fruit",
-        "Going Bananas", "Trance Peel", "Solo Ape", "Hard Peel", "Chip Banana", "West Coast Whine", "Festival Bunch", "Hoover Monkey", "Square Dance", "Fifth Avenue",
-        "Sliced Fruit", "Whistling Monkey", "Coconut Flute", "Electro Skin", "Dutch Bunch", "Dream Smoothie", "Brass Banana", "Laser Peel", "Distorted Primate",
-        "Faded Sticker",
-        "Ripe Pluck", "Juicy Drop", "Marimba Split", "Glass Peel", "Kalimba Coast", "Muted Monkey", "Progressive Peel", "Harp Bunch", "Gate Crasher", "Koto Coco",
-        "Tiny Bananas", "Pizzicanana", "Deep Fruit", "Steel Drum Sunday", "Candy Skin", "Slip Echo",
-        "Banana Clouds", "Golden Hour", "Slow Ripening", "Choir of Apes", "Frozen Smoothie", "Dark Side of the Peel", "String Bunch", "Jungle Mist", "Sunday Pump",
-        "Stereo Hammock", "Analog Orchard", "Monsoon", "Breakdown Bunch", "Lullaby Skin", "Phased Plantation", "Butterfly Garden", "Fifth Grove", "Night Fruit",
-        "Electric Banana", "Peelano", "Organ Grinder", "Church of Banana", "Clav Skin", "Whirly Ape", "Bell Bunch", "Baby Bananas", "Music Box Fruit", "Vibraphone Bay",
-        "Harpsi Peel", "Lo-Fi Peel", "Accordion Tropical", "Bread and Butter Banana",
-        "Banana Split Arp", "Trance Gate Peel", "Conga Line", "Acid Jungle", "Eighties Escalator", "Ping Pong Plantain", "Rolling Vines", "Monkey Bars", "Berlin Banana",
-        "Disco Skin", "Falling Fruit", "Chip Party", "Staccato Bunch", "Ambient Drip",
-        "Minor Banana", "Major Peel", "Deep Seven", "Rave Bunch", "Dub Banana", "Hammock Sus", "Ninth Fruit", "Power Peel", "Detroit Skin", "Smoothie Chords",
-        "Rocket Banana", "Slip and Fall", "Monkey Siren", "Peel Impact", "Jungle Night", "Laser Fruit", "Rain on Leaves", "UFO Landing",
-        "Banana Kick", "Peel Snare", "Clap Monkey", "Crunchy Hat", "Coconut Tom", "Cowbell Fiesta"
+        // Version 1.0
+        "Acid Banana", "Banana Sub", "Basement Ape", "Big Ladder", "Crushed Smoothie", "Eight-O-Banana", "Fretless Fruit", "Future Fruit", "Jungle Donk",
+        "Monkey Wobble", "Neon Peel", "Offbeat Orchard", "Overripe", "Peel Street", "Plantain Deep", "Potassium Punch", "Rolling Bunch", "Rubber Bunch",
+        "Slippery Reese", "Square Peel", "Talking Ape", "Velvet Skin",
+        "Brass Banana", "Chip Banana", "Coconut Flute", "Distorted Primate", "Dream Smoothie", "Dutch Bunch", "Electro Skin", "Faded Sticker",
+        "Festival Bunch", "Fifth Avenue", "Going Bananas", "Hard Peel", "Hoover Monkey", "Laser Peel", "Sliced Fruit", "Solo Ape", "Square Dance",
+        "Trance Peel", "West Coast Whine", "Whistling Monkey",
+        "Candy Skin", "Deep Fruit", "Gate Crasher", "Glass Peel", "Harp Bunch", "Juicy Drop", "Kalimba Coast", "Koto Coco", "Marimba Split", "Muted Monkey",
+        "Pizzicanana", "Progressive Peel", "Ripe Pluck", "Slip Echo", "Steel Drum Sunday", "Tiny Bananas",
+        "Analog Orchard", "Banana Clouds", "Breakdown Bunch", "Butterfly Garden", "Choir of Apes", "Dark Side of the Peel", "Fifth Grove", "Frozen Smoothie",
+        "Golden Hour", "Jungle Mist", "Lullaby Skin", "Monsoon", "Night Fruit", "Phased Plantation", "Slow Ripening", "Stereo Hammock", "String Bunch",
+        "Sunday Pump",
+        "Accordion Tropical", "Baby Bananas", "Bell Bunch", "Bread and Butter Banana", "Church of Banana", "Clav Skin", "Electric Banana", "Harpsi Peel",
+        "Lo-Fi Peel", "Music Box Fruit", "Organ Grinder", "Peelano", "Vibraphone Bay", "Whirly Ape",
+        "Acid Jungle", "Ambient Drip", "Banana Split Arp", "Berlin Banana", "Chip Party", "Conga Line", "Disco Skin", "Eighties Escalator", "Falling Fruit",
+        "Monkey Bars", "Ping Pong Plantain", "Rolling Vines", "Staccato Bunch", "Trance Gate Peel",
+        "Deep Seven", "Detroit Skin", "Dub Banana", "Hammock Sus", "Major Peel", "Minor Banana", "Ninth Fruit", "Power Peel", "Rave Bunch", "Smoothie Chords",
+        "Jungle Night", "Laser Fruit", "Monkey Siren", "Peel Impact", "Rain on Leaves", "Rocket Banana", "Slip and Fall", "UFO Landing",
+        "Banana Kick", "Clap Monkey", "Coconut Tom", "Cowbell Fiesta", "Crunchy Hat", "Peel Snare",
+        // Version 1.1.1
+        "Gliding Ape", "Heavy Canopy", "Rolling Root", "Dotted Grove", "Dark Orchard", "Long Shadows", "Night Train", "Slow Smoke"
     };
-    CHECK (std::size (names) == 128);
     const auto& sounds = PresetLibrary::getFactoryPresets();
-    for (const char* name : names)
+    REQUIRE (sounds.size() >= std::size (names));
+    for (size_t i = 0; i < std::size (names); ++i)
     {
-        const auto count = std::count_if (sounds.begin(), sounds.end(), [&] (const PresetInfo& p) { return p.name == name; });
-        if (count != 1) INFO ("%d x %s", (int) count, name);
-        CHECK (count == 1);
+        const bool isThere = sounds[i].name == names[i] && sounds[i].number == (int) i + 1;
+        if (! isThere) INFO ("number %d is %s, not %s", sounds[i].number, sounds[i].name.toRawUTF8(), names[i]);
+        CHECK (isThere);
     }
+}
+
+TEST_CASE ("factory: program changes choose among the first 128, and among the later ones when one of those plays")
+{
+    const auto& sounds = PresetLibrary::getFactoryPresets();
+    REQUIRE (sounds.size() > 129);
+    MigueloProcessor synth;
+    auto& presets = synth.getPresets();
+    for (int program : { 0, 127 })
+    {
+        synth.setCurrentProgram (program);
+        CHECK (presets.getCurrent().name == sounds[(size_t) program].name && synth.getCurrentProgram() == program);
+    }
+    CHECK (synth.getNumPrograms() == 128);
+    presets.load (129);
+    CHECK (presets.getCurrent().name == sounds[129].name && synth.getCurrentProgram() == 1);
+    CHECK (synth.getNumPrograms() == (int) sounds.size() - 128 && synth.getProgramName (0) == sounds[128].name);
+    synth.setCurrentProgram (0);
+    CHECK (presets.getCurrent().name == sounds[128].name);
 }
 
 TEST_CASE ("factory: every sound plays at a sensible level, and ends")

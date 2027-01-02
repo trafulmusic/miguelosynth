@@ -81,7 +81,7 @@ ctest --test-dir build -C Release --output-on-failure
 | `src/import` | Reads Sylenth1 presets and translates them into our parameters |
 | `src/plugin` | The JUCE plug-in: state, presets, MIDI, automation |
 | `src/gui` | The window. Miguelo lives in `src/gui/character`: `SoundFeatures` listens, `MoodEngine` decides and `MigueloPainter` draws |
-| `presets/factory` | The factory presets |
+| `presets/factory` | The factory presets, a bank for each category. `Series2` has those of version 1.1.1: songs choose the sounds by their numbers, so new ones come after the others |
 | `tests` | Tests of the engine (`tests/*.cpp`), the plug-in (`tests/plugin`), its VST3 and CLAP on Linux (`tests/host`) and the Audio Unit (`tests/mac`) |
 | `tools` | `miguelo_render` plays, measures and films presets without opening a music program; `miguelo_shot` and `miguelo_face` take pictures |
 

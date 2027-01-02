@@ -261,7 +261,7 @@ double MigueloProcessor::getTailLengthSeconds() const
 
 //==============================================================================
 // Programs are the presets in the bank of the current one, up to 128. But the LV2 bundle lists them in a file that is written
-// when the plugin is built, and hosts of Audio Units keep the names they read at first: there they are always the factory's.
+// when the plugin is built, and hosts of Audio Units keep the names they read at first: there they are always the factory's, all of them.
 // MIDI program changes choose from the current bank in any case.
 bool MigueloProcessor::hasFixedPrograms() const
 {
@@ -272,15 +272,18 @@ int MigueloProcessor::getNumPrograms()
 {
     // VST3 hosts read this number only once
     if (wrapperType == wrapperType_VST3) return PresetManager::kNumPrograms;
-    const int n = hasFixedPrograms() ? (int) PresetLibrary::getFactoryPresets().size() : presets.getNumPrograms();
-    return juce::jlimit (1, PresetManager::kNumPrograms, n);
+    return juce::jmax (1, hasFixedPrograms() ? (int) PresetLibrary::getFactoryPresets().size() : presets.getNumPrograms());
 }
 
 int MigueloProcessor::getCurrentProgram()
 {
-    // The user's own sounds are not in an Audio Unit's list: the number after it goes with their name. Apple's base class ignores those below zero.
-    if (wrapperType == wrapperType_AudioUnit && ! presets.getCurrent().isFactory) return getNumPrograms();
-    return presets.getCurrentProgram();
+    if (wrapperType != wrapperType_AudioUnit) return presets.getCurrentProgram();
+    // What is not in its list, like the user's own sounds, has the number after it, which goes with their name. Apple's base class
+    // ignores those below zero.
+    const auto p = presets.getCurrent();
+    const auto& factory = PresetLibrary::getFactoryPresets();
+    const int place = p.number - 1;
+    return p.isFactory && juce::isPositiveAndBelow (place, (int) factory.size()) && factory[(size_t) place].name == p.name ? place : getNumPrograms();
 }
 
 const juce::String MigueloProcessor::getProgramName (int program)

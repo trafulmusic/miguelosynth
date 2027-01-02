@@ -810,12 +810,25 @@ TEST_CASE ("presets: hosts that read the list of programs only once always see t
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_AudioUnit);
     MigueloProcessor synth;
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
-    const auto second = PresetLibrary::getFactoryPresets()[1].name;
+    const auto& factory = PresetLibrary::getFactoryPresets();
+    const auto second = factory[1].name;
     CHECK (synth.getPresets().saveUserPreset ("Mine", "Bass", {}, {}, "Set", false).wasOk());
     CHECK (synth.getProgramName (1) == second);
     CHECK (synth.getCurrentProgram() == synth.getNumPrograms() && synth.getProgramName (synth.getCurrentProgram()) == "Mine"); // Apple's code takes no number below zero
     synth.setCurrentProgram (1);
     CHECK (synth.getPresets().getCurrent().name == second && synth.getCurrentProgram() == 1);
+
+    // All of them, also those after the 128 that a program change can choose from
+    const int last = (int) factory.size() - 1;
+    CHECK (synth.getNumPrograms() == last + 1);
+    synth.setCurrentProgram (last);
+    CHECK (synth.getPresets().getCurrent().name == factory[(size_t) last].name && synth.getCurrentProgram() == last);
+    juce::MemoryBlock state;
+    synth.getStateInformation (state);
+    synth.setCurrentProgram (0);
+    CHECK (synth.getCurrentProgram() == 0);
+    synth.setStateInformation (state.getData(), (int) state.getSize());
+    CHECK (synth.getCurrentProgram() == last && synth.getProgramName (last) == factory[(size_t) last].name);
 }
 
 TEST_CASE ("presets: an Audio Unit's host that chooses one on another thread has it at once, and Undo takes it back")

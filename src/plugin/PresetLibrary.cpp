@@ -233,7 +233,9 @@ namespace
 {
 PresetList loadFactoryPresets()
 {
-    PresetList result;
+    // Songs choose the sounds by their numbers, which must not change. So those that a later version brings are in a bank of
+    // their own, "Series2", "Series3" and so on, and come after all the ones that were there before
+    std::map<int, PresetList> series;
     for (int i = 0; i < MigueloAssets::namedResourceListSize; ++i)
     {
         const auto* resource = MigueloAssets::namedResourceList[i];
@@ -242,15 +244,22 @@ PresetList loadFactoryPresets()
         int size = 0;
         const char* data = MigueloAssets::getNamedResource (resource, size);
         const auto bank = juce::JSON::parse (juce::String::fromUTF8 (data, size));
+        auto& sounds = series[bank.getProperty ("name", {}).toString().getTrailingIntValue()]; // 0 for "Bass", "Lead" and the rest
         if (const auto* items = bank.getProperty ("presets", {}).getArray())
             for (const auto& item : *items)
                 if (PresetInfo p; PresetLibrary::fromJson (item, p))
                 {
                     p.isFactory = true;
-                    result.push_back (std::move (p));
+                    sounds.push_back (std::move (p));
                 }
     }
-    sortByCategory (result);
+
+    PresetList result;
+    for (auto& [number, sounds] : series)
+    {
+        sortByCategory (sounds);
+        result.insert (result.end(), sounds.begin(), sounds.end());
+    }
     setNumbers (result);
     return result;
 }

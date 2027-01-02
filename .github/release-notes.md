@@ -1,6 +1,10 @@
 Miguelo Synth is a virtual analogue synthesizer with a banana inside. Created by Traful and given away on <https://traful.store>.
 
-## New in this version
+## New in version 1.1.1
+
+**Eight new sounds**, deep and dark: the basses *Gliding Ape*, *Heavy Canopy* and *Rolling Root*, the pads *Dark Orchard* and *Long Shadows*, the pluck *Dotted Grove*, the sequence *Night Train*, and *Slow Smoke* for chords of your own. They come after the other 128 in the list, as numbers 129 to 136, so the program changes in your songs go on choosing the same sounds. Nothing else is different from version 1.1.0.
+
+## New in version 1.1
 
 - **You can see the modulation.** An arc inside a knob shows how far the modulation takes it, and a dot where it is now. Drag the title of an LFO or of an envelope onto a knob to connect the two, or use the right mouse button for every other source.
 - **Pulse width** for the pulse waves of each oscillator, also as a destination of the modulation (PWM).

@@ -48,13 +48,14 @@ public:
     static juce::File getUserFolder();
     /** Such a sound counts on the wheel being where it was when it was saved. */
     static bool usesModWheel (const std::array<float, (size_t) kNumParams>& values);
-    /** By category and name. They are part of the plugin, so any thread may ask. A name is for good: the user's favourites know a sound by it. */
+    /** By category and name, and after them in the same way those of each later version. They are part of the plugin, so any thread may
+        ask. A number is for good, because songs choose a sound by it, and so is a name: the user's favourites know a sound by that. */
     static const PresetList& getFactoryPresets();
     /** The factory preset that a new instance plays: the signature sound of the synthesizer. */
     static int getStartPreset();
 
-    /** Factory presets, then the user's own, both by category and name, then the banks in their own
-        order. The user folder is read at the first call. */
+    /** Factory presets, then the user's own by category and name, then the banks in their own order.
+        The user folder is read at the first call. */
     std::shared_ptr<const PresetList> getPresets();
     /** Reads what changed in the user folder since the last time. */
     void rescan();
