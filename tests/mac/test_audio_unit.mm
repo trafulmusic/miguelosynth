@@ -160,6 +160,26 @@ TEST_CASE ("audio unit: a state comes back exactly, also on a thread of its own"
     CHECK (wrong == 0);
 }
 
+TEST_CASE ("audio unit: the host's list has all the factory sounds, the later ones after the 128 of the first version")
+{
+    const Unit unit;
+    CFArrayRef list = nullptr;
+    UInt32 size = sizeof (list);
+    AudioUnitGetProperty (unit.au, kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Global, 0, &list, &size);
+    REQUIRE (list != nullptr);
+    CHECK (CFArrayGetCount (list) == 136);
+    CFRelease (list);
+
+    const struct { SInt32 number; const char* name; } some[] { { 0, "Acid Banana" }, { 127, "Peel Snare" }, { 128, "Gliding Ape" }, { 135, "Slow Smoke" } };
+    for (const auto& preset : some)
+    {
+        unit.choosePreset (preset.number);
+        CHECK (unit.presetName() == preset.name);
+        runMainLoop (0.1); // by then the plugin has told the host which one it plays
+        CHECK (unit.presetName() == preset.name);
+    }
+}
+
 TEST_CASE ("audio unit: a preset that the host chooses is there at once, and in the state that it saves then")
 {
     const Unit unit, other;

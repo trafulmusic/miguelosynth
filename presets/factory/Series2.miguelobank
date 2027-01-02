@@ -595,7 +595,7 @@
       "name": "Night Train",
       "category": "Arp",
       "author": "Traful",
-      "comment": "Hold a chord: a dark sequence on rails, every key a little wagon. Wheel: opens the filter",
+      "comment": "Hold a chord: a dark sequence rolls through it, in the order you press the keys. Wheel: opens the filter",
       "modWheel": 0.0,
       "params": {
         "a1_volume": 80.0,
